@@ -155,10 +155,16 @@ async def get_offer(villager_id: str, profession: str) -> dict:
     return _public(o)
 
 
-async def accept_offer(player: str, villager_id: str) -> dict:
+async def accept_offer(player: str, villager_id: str, expected_symbol: str = "", expected_side: str = "",
+                       expected_quantity: int = 0) -> dict:
     o = _offers.get(villager_id)
     if not o or o.get("kind") != "offer" or o["_expires_at"] <= time.time():
         return {"ok": False, "reply": "Esa oferta ya venció.", "emeralds_delta": 0, "certificate": None}
+    # Refuse if the offer changed since the player saw it (stale menu / trade screen).
+    if (expected_symbol and expected_symbol != o["symbol"]) or (expected_side and expected_side != o["side"]) \
+            or (expected_quantity and expected_quantity != int(o["quantity"])):
+        return {"ok": False, "reply": "La oferta cambió. Mirá la nueva y probá otra vez.", "emeralds_delta": 0,
+                "certificate": None}
     # the villager SELLS -> the player BUYS with a limit order (and vice versa)
     player_side = "buy" if o["side"] == "sell" else "sell"
     res = await market.place(player, o["symbol"], player_side, int(o["quantity"]), "limit",

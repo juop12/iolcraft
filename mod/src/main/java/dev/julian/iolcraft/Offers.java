@@ -210,6 +210,13 @@ public final class Offers {
 		JsonObject body = new JsonObject();
 		body.addProperty("player", player.getName().getString());
 		body.addProperty("villager_id", villager.getUUID().toString());
+		// The backend refuses if its current offer no longer matches what the player saw.
+		Current current = CURRENT.get(villager.getUUID());
+		if (current != null) {
+			body.addProperty("expected_symbol", str(current.offer(), "symbol", ""));
+			body.addProperty("expected_side", str(current.offer(), "side", ""));
+			body.addProperty("expected_quantity", integer(current.offer(), "quantity", 0));
+		}
 		return BackendClient.post("/offer/accept", body);
 	}
 
@@ -232,13 +239,19 @@ public final class Offers {
 				return;
 			}
 			// Undo: take the certificate back (inventory or cursor) and refund the emeralds.
+			// Undo: take the certificate back and refund ONLY what was actually reclaimed (no duplication).
+			int reclaimed;
 			ItemStack carried = player.containerMenu.getCarried();
 			if (Certificates.data(carried) != null && symbol.equals(Certificates.data(carried).getStringOr("symbol", ""))) {
+				reclaimed = Math.min(qty, Certificates.data(carried).getIntOr("quantity", 0) * carried.getCount());
 				player.containerMenu.setCarried(ItemStack.EMPTY);
 			} else {
-				Certificates.remove(player, symbol, qty);
+				reclaimed = Certificates.remove(player, symbol, qty);
 			}
-			Certificates.applyDelta(player, paid);
+			int refund = qty <= 0 ? 0 : paid * reclaimed / qty;
+			if (refund > 0) {
+				Certificates.applyDelta(player, refund);
+			}
 			if (error != null) {
 				Certificates.backendError(player, error);
 			} else {

@@ -68,6 +68,9 @@ class OrderIn(BaseModel):
 class AcceptIn(BaseModel):
     player: str = Field(max_length=32)
     villager_id: str = Field(max_length=64)
+    expected_symbol: str = Field(default="", max_length=12)
+    expected_side: str = Field(default="", max_length=8)
+    expected_quantity: int = Field(default=0, ge=0, le=50)
 
 
 def _fail(e: Exception) -> dict:
@@ -127,7 +130,8 @@ async def offer(villager_id: str, profession: str = "none"):
 async def offer_accept(body: AcceptIn):
     log.info("accept %s %s", body.player, body.villager_id)
     try:
-        out = await agents.accept_offer(body.player, body.villager_id)
+        out = await agents.accept_offer(body.player, body.villager_id, body.expected_symbol,
+                                        body.expected_side, body.expected_quantity)
     except Exception as e:  # noqa: BLE001
         out = _fail(e)
     log.info("accept result: %s", out)

@@ -90,7 +90,7 @@ public final class Certificates {
 	}
 
 	/** Removes `quantity` units of this symbol; a partially used certificate is reissued with the rest. */
-	public static void remove(ServerPlayer player, String symbol, int quantity) {
+	public static int remove(ServerPlayer player, String symbol, int quantity) {
 		Inventory inventory = player.getInventory();
 		int left = quantity;
 		for (int i = 0; i < inventory.getContainerSize() && left > 0; i++) {
@@ -111,6 +111,7 @@ public final class Certificates {
 				stack = inventory.getItem(i);
 			}
 		}
+		return quantity - left;
 	}
 
 	// ---- emeralds ----
