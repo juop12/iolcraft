@@ -14,7 +14,7 @@ Full spec (Spanish): [`docs/idea.md`](docs/idea.md).
 
 ## How it works
 ```
-Minecraft + IOL Craft mod ──HTTP + access key──▶ backend (127.0.0.1:8000) ──▶ IOL MCP (simulator)
+Minecraft + IOL Craft mod ──HTTP + access key──▶ backend (Render or local) ──▶ IOL MCP (simulator)
    (vanilla menus, no chat)                         Python / FastAPI          └▶ Gemini (offer reasons)
 ```
 - **Mod** (`mod/`, Fabric, single jar): builds one Edificio IOL next to the bell of each world-generated
@@ -23,43 +23,12 @@ Minecraft + IOL Craft mod ──HTTP + access key──▶ backend (127.0.0.1:80
 - **Backend** (`backend/`): fetches quotes from the MCP, decides every price server-side, validates each
   order with IOL and (in simulator mode) places it. Gemini only writes the one-line reason of each offer.
 
-## Install
-
-### 1. Minecraft + mod (Windows or macOS)
-1. Official Minecraft launcher, run **Java 26.4** once.
-2. Open your Minecraft folder: Windows `Win+R` → `%APPDATA%\.minecraft`;
-   macOS Finder `Cmd+Shift+G` → `~/Library/Application Support/minecraft`.
-3. From `release/` copy `versions/fabric-loader-0.20.1-26.4/` **into** `versions/` and
-   `mods/iolcraft-0.1.0.jar` **into** `mods/` (create it if missing). Details: [`release/README.md`](release/README.md).
-4. Launcher → Installations → New → **release fabric-loader-0.20.1-26.4** → Create.
-
-### 2. Backend
-Install [uv](https://docs.astral.sh/uv/): Windows PowerShell `irm https://astral.sh/uv/install.ps1 | iex`,
-macOS `curl -LsSf https://astral.sh/uv/install.sh | sh`. Then:
-```bash
-cd backend
-uv sync                         # Python + dependencies in backend/.venv
-cp ../.env.example .env         # Windows: copy ..\.env.example .env
-```
-Fill `backend/.env` (never commit it): `GEMINI_API_KEY`, `IOLCRAFT_ACCESS_KEY`
-(generate: `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"`), `ORDERS_MODE=simulator`.
-IOL login: `uv run python iol_login.py` (opens the browser, writes the tokens), **or** copy an existing
-`.env` privately (USB). Only one machine may use the same login at a time: refresh tokens rotate.
-No MCP access? Set `PRICE_SOURCE=mock` (fake prices, no IOL calls).
-
-Run it and keep the window open while playing:
-```bash
-uv run uvicorn app:app --host 127.0.0.1 --port 8000
-```
-
-### 3. Connect the mod
-Create `config/iolcraft.properties` in the Minecraft folder
-(Windows `%APPDATA%\.minecraft\config\`, macOS `~/Library/Application Support/minecraft/config/`):
-```
-backend_url=http://localhost:8000
-access_key=<same value as IOLCRAFT_ACCESS_KEY>
-```
-Logs: backend window and `<minecraft folder>/logs/latest.log`.
+## Try it
+- **Play (Windows, macOS, Linux):** [`docs/INSTALL.md`](docs/INSTALL.md). Uses the deployed backend
+  (`https://iolcraft-backend.onrender.com`, the mod's default); you only need Minecraft, the mod from
+  [`release/`](release/) and the access key the team gives you privately.
+- **Run the backend yourself:** [`docs/LOCAL_BACKEND.md`](docs/LOCAL_BACKEND.md) (uv, `.env`, IOL login,
+  mock mode, `backend_url=http://localhost:8000`).
 
 ## Deploy on Render (so judges can play on their own laptops)
 The backend runs as a free Render web service; each judge only installs the mod.
