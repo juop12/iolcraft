@@ -246,6 +246,10 @@ async def _place_inner(player, symbol, side, lots, order_type, price, total, q, 
         args["limit_price"] = round(price, 2)
     raw = await iol.call("validate_order", args)
     v = raw.get("result", raw) if isinstance(raw, dict) else {}
+    if isinstance(v, dict) and (v.get("status") == "requires_ddjj" or v.get("requires_ddjj")):
+        return {"ok": False, "reply": f"IOL pide aceptar una declaración jurada (DDJJ) para operar {symbol}. "
+                "Aceptala una vez en tu cuenta de IOL y volvé a intentar; mientras, probá con otro activo.",
+                "emeralds_delta": 0, "certificate": None}
     if not (isinstance(v, dict) and (v.get("validation_id") or v.get("status") in ("valid", "ok", "approved")
                                      or v.get("valid") is True)):
         msgs = v.get("messages") if isinstance(v, dict) else None
