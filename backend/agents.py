@@ -35,13 +35,40 @@ def _gemini() -> genai.Client | None:
     return genai.Client(api_key=key) if key else None
 
 
+# ---- Gemini budget (free tier: gemini-3.5-flash-lite = 15 RPM / 500 RPD) ---------------
+# We stay well below: at most GEMINI_MAX_PER_MIN per minute and GEMINI_MAX_PER_DAY per day.
+# Over budget -> the rule-based offer is used, so the game never waits or fails.
+_BUDGET_FILE = iol.ENV_FILE.with_name(".gemini_usage.json")
+_minute: list[float] = []
+
+
+def _take_budget() -> bool:
+    now = time.time()
+    _minute[:] = [t for t in _minute if now - t < 60]
+    per_min = int(iol._env("GEMINI_MAX_PER_MIN") or 8)
+    per_day = int(iol._env("GEMINI_MAX_PER_DAY") or 300)
+    today = time.strftime("%Y-%m-%d")
+    try:
+        usage = json.loads(_BUDGET_FILE.read_text())
+    except (OSError, ValueError):
+        usage = {}
+    if usage.get("date") != today:
+        usage = {"date": today, "count": 0}
+    if len(_minute) >= per_min or usage["count"] >= per_day:
+        return False
+    _minute.append(now)
+    usage["count"] += 1
+    _BUDGET_FILE.write_text(json.dumps(usage))
+    return True
+
+
 async def _ask_gemini(prompt: str, schema: dict) -> dict | None:
     client = _gemini()
-    if not client:
+    if not client or not _take_budget():
         return None
     try:
         resp = await client.aio.models.generate_content(
-            model=iol._env("GEMINI_MODEL") or "gemini-flash-latest", contents=prompt,
+            model=iol._env("GEMINI_MODEL") or "gemini-3.5-flash-lite", contents=prompt,
             config=types.GenerateContentConfig(response_mime_type="application/json",
                                                response_json_schema=schema, temperature=0.7))
         return json.loads(resp.text)
@@ -66,27 +93,22 @@ async def _trade_offer(villager_id: str, profession: str) -> dict:
         held = set()
     side = random.choice(["sell", "buy"]) if pick["symbol"] in held else "sell"
     reason = None
-    data = [{k: q[k] for k in ("symbol", "name", "price_ars", "day_change_pct", "high_52w", "low_52w")} for q in quotes]
-    ai = await _ask_gemini(
-        f"Sos el {TITLES.get(profession, 'aldeano')} del Edificio IOL en Minecraft, un agente que publica UNA oferta. "
-        f"Datos reales de IOL (pesos): {json.dumps(data, ensure_ascii=False)}. "
-        "Elegí un symbol de la lista y side: 'sell' (vos le vendés al jugador un poco por DEBAJO del mercado, "
-        "conviene si el precio está alto respecto del rango de 52 semanas) o 'buy' (le comprás al jugador un poco por "
-        "ENCIMA del mercado, conviene si está bajo). Escribí el motivo en UNA frase corta en español rioplatense "
-        "(máx 110 caracteres), con un dato concreto, sin prometer ganancias.",
-        {"type": "object", "properties": {"symbol": {"type": "string", "enum": [q["symbol"] for q in quotes]},
-                                          "side": {"type": "string", "enum": ["sell", "buy"]},
-                                          "reason": {"type": "string"}},
-         "required": ["symbol", "side", "reason"]})
-    if ai:
-        pick = next((q for q in quotes if q["symbol"] == ai.get("symbol")), pick)
-        side = ai.get("side") if ai.get("side") == "sell" or (ai.get("side") == "buy" and pick["symbol"] in held) else "sell"
-        reason = str(ai.get("reason") or "")[:140] or None
-
     mkt = pick["price_ars"]
     pct = min(PERSONALITY.get(profession, 0.02), float(iol._env("OFFER_MAX_PCT") or 0.05))
     # villager sells below market (player buys cheaper, limit buy); buys above market (player sells higher)
     price = round(mkt * (1 - pct) if side == "sell" else mkt * (1 + pct), 2)
+    # Gemini only EXPLAINS the offer the backend already decided (asset, side, price).
+    verb_es = "VENDE" if side == "sell" else "COMPRA"
+    ai = await _ask_gemini(
+        f"Sos el {TITLES.get(profession, 'aldeano')} del Edificio IOL en Minecraft. Publicaste esta oferta: "
+        f"tu {verb_es} 1 {pick['name']} ({pick['symbol']}) a {price:,.0f} pesos; el mercado está a {mkt:,.0f}. "
+        f"Datos reales de IOL: variación de hoy {pick.get('day_change_pct')}%, máximo 52 semanas {pick.get('high_52w')}, "
+        f"mínimo 52 semanas {pick.get('low_52w')}. Escribí el motivo de TU oferta en UNA frase en español rioplatense "
+        "(máx 110 caracteres), en primera persona, coherente con que vos "
+        f"{'vendés' if side == 'sell' else 'comprás'}, usando un dato real. No prometas ganancias.",
+        {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]})
+    if ai:
+        reason = str(ai.get("reason") or "")[:140] or None
     if not reason:
         chg = pick.get("day_change_pct")
         reason = (f"{pick['name']} {'viene subiendo' if (chg or 0) > 0 else 'viene flojo'} hoy; "

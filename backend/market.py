@@ -112,6 +112,9 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
     mode = iol._env("ORDERS_MODE").lower() or "off"
     number, status = "DEMO", ("orden límite pendiente (demo)" if order_type == "limit" else "demo (no enviada)")
     if mode == "simulator" and v.get("validation_id"):
+        trip = await real_account_tripwire()
+        if trip:
+            return {"ok": False, "reply": f"Bloqueado por seguridad: {trip}", "emeralds_delta": 0, "certificate": None}
         placed = await iol.call("place_order", {**args, "validation_id": v["validation_id"]})
         if not isinstance(placed, dict) or placed.get("is_error") or placed.get("error"):
             return {"ok": False, "reply": f"IOL rechazó la orden: {str(placed)[:160]}", "emeralds_delta": 0,
@@ -128,3 +131,29 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
         "price_ars": round(price, 2), "order_number": number, "status": status}
     return {"ok": True, "reply": f"{verb} {lots} {q['name']} {kind}{suffix}.",
             "emeralds_delta": -em if side == "buy" else em, "certificate": cert}
+
+
+# ---- Real-account tripwire ------------------------------------------------------------------
+# The IOL login can reach BOTH the hackathon simulator (seeded with exactly 10,000 USD) and a real
+# account. Before EVERY place_order we re-check that the account still looks like the simulator:
+#  - the dollar balance is exactly the 10,000 USD seed (IOL Craft only trades in pesos), and
+#  - every position in the portfolio is one of the demo instruments IOL Craft trades.
+# A real account (other balances, other holdings) fails this and NO order is sent.
+SIM_USD_SEED = 10000.0
+
+
+async def real_account_tripwire() -> str | None:
+    """Return a reason to block, or None if the account looks like the simulator."""
+    try:
+        bal = await iol.call("get_balance", {})
+        usd = float(bal["arg_usd"]["totals"]["t0"])
+        if abs(usd - SIM_USD_SEED) > 0.01:
+            return f"el saldo en dólares ({usd}) no es el del simulador"
+        port = await iol.call("get_portfolio", {})
+        for p in (port or {}).get("positions", []):
+            sym = str((p or {}).get("symbol") or (p or {}).get("asset") or "").upper()
+            if sym and sym not in BY_SYMBOL:
+                return f"la cartera tiene {sym}, que no es del demo"
+    except Exception as e:  # noqa: BLE001 - if we can't check, we don't trade
+        return f"no pude verificar la cuenta ({type(e).__name__})"
+    return None

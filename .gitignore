@@ -21,3 +21,4 @@ venv/
 .vscode/
 *.iml
 .DS_Store
+backend/.gemini_usage.json
