@@ -24,8 +24,26 @@ public final class Terminal {
 	public static void open(ServerPlayer player) {
 		IolMenu menu = IolMenu.open(player, "Terminal IOL");
 		if (menu != null) {
-			showInstruments(player, menu);
+			showTypes(player, menu);
 		}
+	}
+
+	/** Spec 3.2 step 2: first the instrument type, then the asset. */
+	private static final String[][] TYPES = {
+			{"accion", "Acciones"}, {"cedear", "CEDEARs"}, {"bono", "Bonos y letras"}, {"fci", "FCI"}};
+
+	private static void showTypes(ServerPlayer player, IolMenu menu) {
+		menu.clear();
+		int[] slots = {10, 12, 14, 16};
+		for (int i = 0; i < TYPES.length; i++) {
+			String type = TYPES[i][0];
+			menu.set(slots[i], button(icon(type), TYPES[i][1], Certificates.typeColor(type),
+					List.of(gray("Ver activos"))), () -> showInstruments(player, menu, type));
+		}
+		menu.set(4, button(Items.EMERALD, "Tenés " + Certificates.emeralds(player.getInventory()) + " esmeraldas",
+				ChatFormatting.GREEN, List.of(gray("1 esmeralda = $1.000"))), null);
+		menu.set(22, button(Items.BOOK, "Terminal IOL", ChatFormatting.AQUA,
+				List.of(gray("Órdenes a mercado, stop loss y take profit"))), null);
 	}
 
 	public static Item icon(String type) {
@@ -37,7 +55,7 @@ public final class Terminal {
 		};
 	}
 
-	private static void showInstruments(ServerPlayer player, IolMenu menu) {
+	private static void showInstruments(ServerPlayer player, IolMenu menu, String typeFilter) {
 		MinecraftServer server = player.level().getServer();
 		menu.loading("Consultando precios...");
 		BackendClient.get("/instruments").whenComplete((result, error) -> server.execute(() -> {
@@ -57,8 +75,16 @@ public final class Terminal {
 					break;
 				}
 				JsonObject inst = e.getAsJsonObject();
+				if (typeFilter != null && !Certificates.typeLabel(str(inst, "instrument_type", ""))
+						.equals(Certificates.typeLabel(typeFilter))) {
+					continue;
+				}
 				menu.set(slots[i++], instrumentIcon(inst, player), () -> showInstrument(player, menu, inst));
 			}
+			if (i == 0) {
+				menu.set(13, button(Items.BARRIER, "No hay activos de este tipo ahora", ChatFormatting.GRAY, List.of()), null);
+			}
+			menu.set(22, button(Items.ARROW, "Volver", ChatFormatting.WHITE, List.of()), () -> showTypes(player, menu));
 			menu.set(4, button(Items.EMERALD, "Tenés " + Certificates.emeralds(player.getInventory()) + " esmeraldas",
 					ChatFormatting.GREEN, List.of(gray("1 esmeralda = $1.000"))), null);
 		}));
@@ -96,7 +122,76 @@ public final class Terminal {
 		}
 		menu.set(15, button(Items.REDSTONE, "Vender ×1", ChatFormatting.RED,
 				List.of(gray("Recibís unas " + price + " esmeraldas"))), () -> confirm(player, menu, inst, "sell", 1));
-		menu.set(22, button(Items.ARROW, "Volver", ChatFormatting.WHITE, List.of()), () -> showInstruments(player, menu));
+		menu.set(19, button(Items.SHIELD, "Stop loss", ChatFormatting.RED,
+				List.of(gray("Vende sola si el precio cae"), gray("hasta el nivel que elijas"))), () -> chooseTrigger(player, menu, inst, "stop_loss"));
+		menu.set(25, button(Items.GOLDEN_APPLE, "Take profit", ChatFormatting.GOLD,
+				List.of(gray("Vende sola si el precio sube"), gray("hasta el nivel que elijas"))), () -> chooseTrigger(player, menu, inst, "take_profit"));
+		menu.set(22, button(Items.ARROW, "Volver", ChatFormatting.WHITE, List.of()),
+				() -> showInstruments(player, menu, str(inst, "instrument_type", null)));
+	}
+
+	// ------------------------------------------------------------------ stop loss / take profit
+	private static void chooseTrigger(ServerPlayer player, IolMenu menu, JsonObject inst, String kind) {
+		String symbol = str(inst, "symbol", "?");
+		boolean stop = kind.equals("stop_loss");
+		if (Certificates.held(player.getInventory(), symbol) < 1) {
+			player.sendSystemMessage(Component.literal("Necesitás un certificado de " + symbol
+					+ " para protegerlo.").withStyle(ChatFormatting.RED));
+			return;
+		}
+		double price = number(inst, "price_ars");
+		menu.clear();
+		menu.set(4, instrumentIcon(inst, player), null);
+		int[] pcts = stop ? new int[] {-5, -10, -15} : new int[] {5, 10, 20};
+		int[] slots = {11, 13, 15};
+		for (int i = 0; i < pcts.length; i++) {
+			int pct = pcts[i];
+			double trigger = Math.round(price * (1 + pct / 100.0) * 100) / 100.0;
+			menu.set(slots[i], button(stop ? Items.SHIELD : Items.GOLDEN_APPLE, (pct > 0 ? "+" : "") + pct + "%",
+					stop ? ChatFormatting.RED : ChatFormatting.GOLD,
+					List.of(gray("Precio de disparo: $" + String.format(java.util.Locale.forLanguageTag("es-AR"), "%,.2f", trigger)),
+							gray("Cantidad: 1"))), () -> confirmProtect(player, menu, inst, kind, trigger));
+		}
+		menu.set(22, button(Items.ARROW, "Volver", ChatFormatting.WHITE, List.of()), () -> showInstrument(player, menu, inst));
+	}
+
+	private static void confirmProtect(ServerPlayer player, IolMenu menu, JsonObject inst, String kind, double trigger) {
+		String symbol = str(inst, "symbol", "?");
+		String label = kind.equals("stop_loss") ? "Stop loss" : "Take profit";
+		menu.clear();
+		menu.set(13, button(icon(str(inst, "instrument_type", "")), label + " de 1 " + symbol, ChatFormatting.YELLOW,
+				List.of(gray("Se dispara a $" + String.format(java.util.Locale.forLanguageTag("es-AR"), "%,.2f", trigger)),
+						gray("Puede no ejecutarse al precio exacto"))), null);
+		menu.set(11, button(Items.EMERALD, "Confirmar", ChatFormatting.GREEN, List.of()), () -> {
+			MinecraftServer server = player.level().getServer();
+			JsonObject body = new JsonObject();
+			body.addProperty("player", player.getName().getString());
+			body.addProperty("symbol", symbol);
+			body.addProperty("kind", kind);
+			body.addProperty("trigger_price_ars", trigger);
+			body.addProperty("quantity", 1);
+			menu.loading("Enviando " + label + " a IOL...");
+			BackendClient.post("/terminal/protect", body).whenComplete((result, error) -> server.execute(() -> {
+				if (error != null) {
+					player.closeContainer();
+					Certificates.backendError(player, error);
+					return;
+				}
+				Certificates.reply(player, result);
+				if (menu.isOpenFor(player)) {
+					showInstrument(player, menu, inst);
+				}
+			}));
+		});
+		menu.set(15, button(Items.BARRIER, "Cancelar", ChatFormatting.RED, List.of()), () -> showInstrument(player, menu, inst));
+	}
+
+	private static double number(JsonObject o, String key) {
+		try {
+			return o.has(key) && !o.get(key).isJsonNull() ? o.get(key).getAsDouble() : 0;
+		} catch (RuntimeException e) {
+			return 0;
+		}
 	}
 
 	private static void confirm(ServerPlayer player, IolMenu menu, JsonObject inst, String side, int qty) {
@@ -134,8 +229,11 @@ public final class Terminal {
 				return;
 			}
 			apply(player, result, side.equals("sell") ? symbol : null, qty);
+			if (side.equals("buy") && result.has("ok") && result.get("ok").getAsBoolean()) {
+				Progression.onEvent(player, "terminal_buy", str(inst, "instrument_type", ""));
+			}
 			if (menu.isOpenFor(player)) {
-				showInstruments(player, menu);
+				showInstruments(player, menu, str(inst, "instrument_type", null));
 			}
 		}));
 	}

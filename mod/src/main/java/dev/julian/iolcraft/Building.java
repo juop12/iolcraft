@@ -467,9 +467,12 @@ public final class Building {
 		standingSign(0, 0, 5, front, "", "Terminal IOL", "Clic derecho", "");
 		// quote board (Pizarra) on the back wall
 		String[] board = {"CEDEARs", "Pizarra IOL", "Acciones", "Bonos", "FCI"};
+		BlockPos[] boardSigns = new BlockPos[board.length];
 		for (int i = 0; i < board.length; i++) {
 			wallSign(i - 2, 2, DEPTH - 1, front, "", board[i], i == 1 ? "Precios en la" : "", i == 1 ? "Terminal" : "");
+			boardSigns[i] = at(i - 2, 2, DEPTH - 1);
 		}
+		Board.register(level.getServer(), boardSigns); // live prices every ~60 s
 		put(0, 4, DEPTH - 1, Blocks.GOLD_BLOCK.defaultBlockState()); // crest over the board
 		// library corners
 		for (int side : new int[] {-1, 1}) {
@@ -536,6 +539,9 @@ public final class Building {
 		stall(6, 4, Blocks.CARTOGRAPHY_TABLE, VillagerProfession.CARTOGRAPHER, "Cartógrafo");
 		stall(-6, 8, Blocks.BREWING_STAND, VillagerProfession.CLERIC, "Clérigo");
 		stall(6, 8, Blocks.BARREL, VillagerProfession.NITWIT, "Aldeano tonto");
+		// spec 3.3: all six professions (farmer = FCI, librarian = bonds and letras)
+		stall(-6, 11, Blocks.COMPOSTER, VillagerProfession.FARMER, "Granjero");
+		stall(6, 11, Blocks.LECTERN, VillagerProfession.LIBRARIAN, "Bibliotecario");
 	}
 
 	private void stall(int lx, int lz, Block job, ResourceKey<VillagerProfession> profession, String name) {

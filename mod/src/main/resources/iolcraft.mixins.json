@@ -6,8 +6,15 @@
 		"ServerPlayerGameModeMixin",
 		"VillagerMixin",
 		"AbstractVillagerMixin",
-		"MinecraftServerMixin"
+		"MinecraftServerMixin",
+		"VaultBlockMixin",
+		"CertificateDropMixin",
+		"MerchantOfferMixin"
 	],
-	"injectors": { "defaultRequire": 1 },
-	"overwrites": { "requireAnnotations": true }
+	"injectors": {
+		"defaultRequire": 1
+	},
+	"overwrites": {
+		"requireAnnotations": true
+	}
 }

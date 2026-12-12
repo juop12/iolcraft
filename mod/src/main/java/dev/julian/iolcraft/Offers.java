@@ -94,8 +94,11 @@ public final class Offers {
 					Current previous = CURRENT.get(id);
 					CURRENT.put(id, new Current(offer, System.currentTimeMillis(), key));
 					boolean advice = "advice".equals(str(offer, "kind", ""));
-					villager.setCustomName(Component.literal(str(offer, "sign", professionLabel(professionId(villager))))
-							.withStyle(advice ? ChatFormatting.GOLD : ChatFormatting.GREEN));
+					String countdown = Orders.countdownFor(id);
+					villager.setCustomName(countdown != null
+							? Component.literal(countdown).withStyle(ChatFormatting.YELLOW)
+							: Component.literal(str(offer, "sign", professionLabel(professionId(villager))))
+									.withStyle(advice ? ChatFormatting.GOLD : ChatFormatting.GREEN));
 					villager.setCustomNameVisible(true);
 					if (previous == null || !previous.key().equals(key)) {
 						villager.setOffers(merchantOffers(offer));
@@ -148,6 +151,16 @@ public final class Offers {
 		MinecraftServer server = player.level().getServer();
 		Current current = CURRENT.get(villager.getUUID());
 		String speaker = professionLabel(professionId(villager));
+		JsonObject pending = Orders.pendingFrom(player, villager.getUUID());
+		if (pending != null) {
+			openPendingMenu(player, pending, speaker);
+			return true;
+		}
+		if (!Progression.unlocked(player, professionId(villager))) {
+			say(player, speaker, "Todavía no opero con vos. Desbloqueá subiendo de nivel (nivel actual: "
+					+ Progression.levelName(player) + ").");
+			return true;
+		}
 		if (current == null) {
 			say(player, speaker, "Hmm... todavía estoy mirando el mercado. Volvé en un ratito.");
 			refresh(server, villager);
@@ -166,6 +179,28 @@ public final class Offers {
 		}
 		openBuyMenu(player, villager, offer, speaker);
 		return true;
+	}
+
+	/** The player's pending limit order with this villager: countdown and "Cancelar orden". */
+	private static void openPendingMenu(ServerPlayer player, JsonObject order, String speaker) {
+		IolMenu menu = IolMenu.open(player, speaker + ": orden pendiente");
+		if (menu == null) {
+			return;
+		}
+		List<Component> lore = new ArrayList<>();
+		lore.add(gray("Cantidad: " + str(order, "quantity", "?") + " · $" + money(order, "price_ars")));
+		lore.add(gray("Vence en " + Orders.minutesLeft(order) + " min"));
+		lore.add(Component.literal("Lo reservado vuelve solo si vence").withStyle(ChatFormatting.YELLOW));
+		menu.set(13, button(Items.CLOCK, "Orden pendiente: " + Orders.label(order), ChatFormatting.YELLOW, lore), null);
+		menu.set(11, button(Items.BARRIER, "Cancelar orden", ChatFormatting.RED, List.of(gray("Te devuelvo lo reservado"))), () -> {
+			player.closeContainer();
+			Orders.cancel(player, order);
+		});
+		menu.set(15, button(Items.ARROW, "Cerrar", ChatFormatting.GRAY, List.of()), player::closeContainer);
+	}
+
+	private static boolean pending(JsonObject result) {
+		return result != null && result.has("pending") && !result.get("pending").isJsonNull() && result.get("pending").getAsBoolean();
 	}
 
 	private static void say(ServerPlayer player, String speaker, String text) {
@@ -198,6 +233,12 @@ public final class Offers {
 				player.closeContainer();
 				if (error != null) {
 					Certificates.backendError(player, error);
+					return;
+				}
+				if (pending(result) && result.has("ok") && result.get("ok").getAsBoolean()) {
+					Certificates.remove(player, symbol, qty); // reserved until the order executes or expires
+					Certificates.reply(player, result);
+					Orders.poll(player.level().getServer(), player);
 					return;
 				}
 				Terminal.apply(player, result, symbol, qty);
@@ -235,6 +276,16 @@ public final class Offers {
 		accept(player, villager).whenComplete((result, error) -> server.execute(() -> {
 			boolean ok = error == null && result.has("ok") && result.get("ok").getAsBoolean();
 			if (ok) {
+				if (pending(result)) {
+					// Limit order pending: the emeralds stay reserved; the real Certificate arrives on execution.
+					ItemStack held = player.containerMenu.getCarried();
+					if (Certificates.data(held) != null && symbol.equals(Certificates.data(held).getStringOr("symbol", ""))) {
+						player.containerMenu.setCarried(ItemStack.EMPTY);
+					} else {
+						Certificates.remove(player, symbol, qty);
+					}
+					Orders.poll(server, player);
+				}
 				Certificates.reply(player, result);
 				return;
 			}

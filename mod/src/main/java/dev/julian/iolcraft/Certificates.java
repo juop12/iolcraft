@@ -77,6 +77,10 @@ public final class Certificates {
 		stack.set(DataComponents.LORE, new ItemLore(lines));
 	}
 
+	public static boolean isCertificate(ItemStack stack) {
+		return stack != null && !stack.isEmpty() && data(stack) != null;
+	}
+
 	static CompoundTag data(ItemStack stack) {
 		CustomData custom = stack.get(DataComponents.CUSTOM_DATA);
 		if (custom == null) {
@@ -87,7 +91,7 @@ public final class Certificates {
 	}
 
 	/** Total quantity of certificates for this symbol in the inventory. */
-	public static int held(Inventory inventory, String symbol) {
+	public static int held(net.minecraft.world.Container inventory, String symbol) {
 		int total = 0;
 		for (int i = 0; i < inventory.getContainerSize(); i++) {
 			CompoundTag tag = data(inventory.getItem(i));
@@ -163,8 +167,13 @@ public final class Certificates {
 		return true;
 	}
 
+	/** Gives an item; with a full inventory, certificates and emeralds go to the player's Bóveda. */
 	public static void giveOrDrop(ServerPlayer player, ItemStack stack) {
-		if (!player.getInventory().add(stack)) {
+		if (!player.getInventory().add(stack) && !stack.isEmpty()) {
+			if (Vault.Stash.add(player, stack)) {
+				player.sendSystemMessage(Component.literal("Inventario lleno: lo guardé en tu Bóveda IOL.").withStyle(ChatFormatting.YELLOW));
+				return;
+			}
 			ServerLevel level = player.level();
 			level.addFreshEntity(new ItemEntity(level, player.getX(), player.getY(), player.getZ(), stack));
 		}

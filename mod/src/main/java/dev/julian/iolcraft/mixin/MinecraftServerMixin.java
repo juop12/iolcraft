@@ -1,5 +1,6 @@
 package dev.julian.iolcraft.mixin;
 
+import dev.julian.iolcraft.Board;
 import dev.julian.iolcraft.Halls;
 import dev.julian.iolcraft.Monument;
 import dev.julian.iolcraft.Offers;
@@ -16,7 +17,9 @@ public class MinecraftServerMixin {
 	@Inject(method = "tickServer", at = @At("TAIL"))
 	private void iolcraft$tick(BooleanSupplier hasTime, CallbackInfo ci) {
 		Offers.tick((MinecraftServer) (Object) this);
+		dev.julian.iolcraft.Orders.tick((MinecraftServer) (Object) this);
 		Halls.tick((MinecraftServer) (Object) this);
 		Monument.tick((MinecraftServer) (Object) this);
+		Board.tick((MinecraftServer) (Object) this);
 	}
 }
