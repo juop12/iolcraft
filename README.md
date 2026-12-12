@@ -4,6 +4,8 @@
 
 Hackathon project for **HackaIOL 2026** (ITBA × IOL Inversiones) by team **Latverians**.
 
+🎬 **Trailer (58 s):** [`docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4`](docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4)
+
 Every village has an **Edificio IOL**. At its **Terminal** you buy and sell at market price; its
 **villagers are AI agents** that publish limit-order offers on signs over their heads. Everything goes
 through the **IOL MCP** against the hackathon **simulator** account. Emeralds are pesos
