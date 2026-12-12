@@ -29,13 +29,18 @@ public class ServerPlayerGameModeMixin {
 			cir.setReturnValue(InteractionResult.SUCCESS);
 			return;
 		}
-		if (level instanceof ServerLevel sl && level.getBlockState(hit.getBlockPos()).getBlock() == Blocks.BELL
-				&& stack.getItem() == net.minecraft.world.item.Items.EMERALD) {
-			if (hand == InteractionHand.MAIN_HAND) {
-				dev.julian.iolcraft.Halls.forceBuild(sl, player, hit.getBlockPos());
+		if (level instanceof ServerLevel sl && stack.getItem() == net.minecraft.world.item.Items.EMERALD && player.isShiftKeyDown()) {
+			// demo trigger: sneak + right-click any block with an emerald near a village bell founds the IOL hall
+			java.util.Optional<net.minecraft.core.BlockPos> bell = sl.getPoiManager().findClosest(
+					h -> h.is(net.minecraft.world.entity.ai.village.poi.PoiTypes.MEETING), player.blockPosition(), 32,
+					net.minecraft.world.entity.ai.village.poi.PoiManager.Occupancy.ANY);
+			if (bell.isPresent()) {
+				if (hand == InteractionHand.MAIN_HAND) {
+					dev.julian.iolcraft.Halls.forceBuild(sl, player, bell.get());
+				}
+				cir.setReturnValue(InteractionResult.SUCCESS);
+				return;
 			}
-			cir.setReturnValue(InteractionResult.SUCCESS);
-			return;
 		}
 		if (player.isShiftKeyDown() || level.getBlockState(hit.getBlockPos()).getBlock() != Blocks.LODESTONE) {
 			return;

@@ -63,7 +63,8 @@ public final class Halls {
 			Site site = findSite(level, bell.get());
 			if (site == null) {
 				NO_SITE.put(bell.get(), server.getTickCount() + RETRY_TICKS);
-				IolCraft.LOGGER.info("[iolcraft] no flat spot for an IOL hall near the bell at {}", bell.get());
+				IolCraft.LOGGER.info("[iolcraft] no flat spot for an IOL hall near the bell at {}; rejections: {}", bell.get(), REJECT);
+				REJECT.clear();
 				continue;
 			}
 			Building.build(level, site.origin, site.front);
@@ -162,6 +163,13 @@ public final class Halls {
 		return y + 1; // first free block above the ground
 	}
 
+	private static final Map<String, Integer> REJECT = new HashMap<>();
+
+	private static Site reject(String why) {
+		REJECT.merge(why, 1, Integer::sum);
+		return null;
+	}
+
 	private static Site evaluate(ServerLevel level, BlockPos frontCenter, Direction front) {
 		Direction back = front.getOpposite(), right = front.getClockWise();
 		int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
@@ -171,12 +179,12 @@ public final class Halls {
 			for (int lz = Building.MIN_Z; lz <= Building.MAX_Z; lz += 3) {
 				BlockPos col = frontCenter.relative(right, lx).relative(back, lz);
 				if (!level.hasChunkAt(col)) {
-					return null;
+					return reject("chunk not loaded");
 				}
 				int h = groundY(level, col.getX(), col.getZ());
 				BlockState top = level.getBlockState(new BlockPos(col.getX(), h - 1, col.getZ()));
 				if (top.liquid() || manMade(top)) {
-					return null; // water, or part of a house/road
+					return reject("ground " + top.getBlock().getDescriptionId()); // water, or part of a house/road
 				}
 				min = Math.min(min, h);
 				max = Math.max(max, h);
@@ -185,7 +193,7 @@ public final class Halls {
 			}
 		}
 		if (max - min > 4) { // the podium and plaza absorb small slopes
-			return null;
+			return reject("too steep");
 		}
 		int floorY = (int) Math.round((double) sum / n);
 		// Scan the FULL volume the build clears or fills: reject the site if anything is a block entity
@@ -201,7 +209,7 @@ public final class Halls {
 						continue;
 					}
 					if (level.getBlockEntity(pos) != null || !natural(st)) {
-						return null;
+						return reject("volume " + st.getBlock().getDescriptionId());
 					}
 				}
 			}
@@ -215,7 +223,11 @@ public final class Halls {
 				|| s.is(BlockTags.LEAVES) || s.is(BlockTags.FLOWERS) || s.is(BlockTags.SAPLINGS) || s.is(BlockTags.SNOW)
 				|| s.is(BlockTags.REPLACEABLE) || s.is(BlockTags.REPLACEABLE_BY_TREES) || s.is(BlockTags.TERRACOTTA)
 				|| s.getBlock() == Blocks.GRAVEL || s.getBlock() == Blocks.CLAY || s.getBlock() == Blocks.SANDSTONE
-				|| s.getBlock() == Blocks.DIRT_PATH;
+				|| s.getBlock() == Blocks.DIRT_PATH || s.getBlock() == Blocks.GRASS_BLOCK || s.getBlock() == Blocks.DIRT
+				|| s.getBlock() == Blocks.COARSE_DIRT || s.getBlock() == Blocks.PODZOL || s.getBlock() == Blocks.MYCELIUM
+				|| s.getBlock() == Blocks.ROOTED_DIRT || s.getBlock() == Blocks.MUD || s.getBlock() == Blocks.MOSS_BLOCK
+				|| s.getBlock() == Blocks.SNOW_BLOCK || s.getBlock() == Blocks.STONE || s.getBlock() == Blocks.BEDROCK
+				|| s.getBlock() == Blocks.SHORT_GRASS || s.getBlock() == Blocks.TALL_GRASS || s.getBlock() == Blocks.FERN;
 	}
 
 	private static boolean manMade(BlockState s) {
