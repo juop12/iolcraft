@@ -7,6 +7,8 @@ import random
 import time
 
 import iol
+import logging
+log = logging.getLogger("iolcraft.market")
 
 CACHE_S = 120
 
@@ -145,6 +147,20 @@ async def quote(symbol: str) -> dict:
         _cache[symbol] = (time.time(), data)
         return data
     trade = q.get("trade", {}) if isinstance(q, dict) else {}
+    if not _num((trade or {}).get("lot_price")) and inst["instrument_type"] != "fci":
+        # after hours / weekends the simulator may only quote one settlement term: try t0, then the last close
+        log.warning("quote %s t1 without price: %s", symbol, str(q)[:300])
+        for term in ("t0", "spot"):
+            try:
+                q2 = await iol.call("get_asset_quote", {"symbol": symbol, "market": inst["market"], "term": term})
+            except Exception as e:  # noqa: BLE001
+                log.warning("quote %s %s failed: %s", symbol, term, str(e)[:200])
+                continue
+            t2 = q2.get("trade", {}) if isinstance(q2, dict) else {}
+            if _num((t2 or {}).get("lot_price")):
+                q, trade = q2, t2
+                break
+            log.warning("quote %s %s without price: %s", symbol, term, str(q2)[:300])
     price = _num(trade.get("lot_price"))
     units = int(_num(trade.get("units_per_lot")) or 1)
     hi = lo = None
