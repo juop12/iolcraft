@@ -210,36 +210,11 @@ public final class Vault {
 						render(player, menu, portfolio, null);
 					});
 		}
-		menu.set(26, IolMenu.button(Items.WRITABLE_BOOK, "Recuperar certificados", ChatFormatting.AQUA, List.of(
-				Certificates.gray("Reemite los certificados de tu cartera"),
-				Certificates.gray("que no tenés en el inventario ni en la bóveda"))), () -> {
-					recover(player, positions);
-					render(player, menu, portfolio, null);
-				});
-	}
-
-	/** Re-issue certificates for positions the player holds in IOL but has no certificate for. */
-	private static void recover(ServerPlayer player, List<JsonObject> positions) {
-		Stash stash = Stash.load(player);
-		int issued = 0;
-		for (JsonObject pos : positions) {
-			String symbol = Certificates.str(pos, "symbol", "");
-			int held = Certificates.held(player.getInventory(), symbol) + Certificates.held(player.getEnderChestInventory(), symbol)
-					+ stash.held(symbol);
-			int missing = Certificates.integer(pos, "quantity", 0) - held;
-			if (symbol.isEmpty() || missing <= 0) {
-				continue;
-			}
-			CompoundTag extra = new CompoundTag();
-			extra.putString("name", Certificates.str(pos, "name", symbol));
-			extra.putString("price", "?");
-			extra.putString("order", "recuperado");
-			extra.putString("status", "recuperado en la Bóveda");
-			Certificates.giveOrDrop(player, Certificates.make(symbol, Certificates.str(pos, "instrument_type", ""), missing, extra));
-			issued += missing;
-		}
-		player.sendSystemMessage(Component.literal(issued > 0 ? "Recuperaste " + issued + " unidades en certificados."
-				: "No te falta ningún certificado.").withStyle(issued > 0 ? ChatFormatting.GREEN : ChatFormatting.GRAY));
+		// Lost certificates (thrown, death, full inventory) always land in the stash above: recovering them means
+		// taking them from there. No re-issue from the shared IOL portfolio (that could duplicate certificates).
+		menu.set(26, IolMenu.button(Items.WRITABLE_BOOK, "Certificados perdidos", ChatFormatting.AQUA, List.of(
+				Certificates.gray("Lo que se te cayó o llegó con el inventario lleno"),
+				Certificates.gray("queda guardado acá: hacé clic para llevarlo"))), () -> {});
 	}
 
 	/** Per-player storage for what arrives with a full inventory (or a certificate someone tried to throw). */

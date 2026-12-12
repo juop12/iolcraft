@@ -236,7 +236,18 @@ public final class Offers {
 					return;
 				}
 				if (pending(result) && result.has("ok") && result.get("ok").getAsBoolean()) {
-					Certificates.remove(player, symbol, qty); // reserved until the order executes or expires
+					int reserved = Certificates.remove(player, symbol, qty); // reserved until the order executes or expires
+					if (reserved < qty) {
+						// certificate no longer there (moved away meanwhile): undo — give back what was taken, cancel the order
+						if (reserved > 0) {
+							Certificates.giveOrDrop(player, Certificates.make(symbol, Certificates.str(offer, "instrument_type", ""), reserved, new net.minecraft.nbt.CompoundTag()));
+						}
+						JsonObject o = new JsonObject();
+						o.addProperty("id", Certificates.str(result, "order_id", ""));
+						Orders.cancel(player, o);
+						player.sendSystemMessage(Component.literal("Necesitás tener el certificado para vender. Orden cancelada.").withStyle(ChatFormatting.RED));
+						return;
+					}
 					Certificates.reply(player, result);
 					Orders.poll(player.level().getServer(), player);
 					return;
