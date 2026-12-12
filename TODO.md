@@ -9,10 +9,10 @@ Code freeze ~17:00 · demos ~17:30 (2026-12-12). Updated by the team and Claude 
 - [x] Checked the IOL MCP (read-only): seeded simulator balance, 10,000 USD + 10,000,000 ARS
 
 ## Now: thinnest end-to-end slice
-- [ ] Julian: put `GEMINI_API_KEY` in `backend/.env` (never in chat or git)
-- [ ] Julian: ask organizers whether orders from the MCP go to the SIMULATOR (account also has the real market). Until then ORDERS_MODE stays off
+- [x] Julian: put `GEMINI_API_KEY` in `backend/.env` (never in chat or git)
+- [x] Organizers confirmed: simulator only. ORDERS_MODE=simulator, tripwire on
 - [x] Anti-abuse: access key header (`IOLCRAFT_ACCESS_KEY`), rate limits per IP/player, daily cap, input size limits, API docs off
-- [ ] End-to-end test in game: chat with cartographer → quote → CONFIRMAR → certificate
+- [ ] Julian: in-game test of the first simulator order (1 GGAL at the Terminal) and the new hall
 - [x] Backend: Python deps in `backend/.venv`
 - [x] Backend: `iol_login.py` IOL OAuth login works; backend reaches the IOL MCP alone (42 tools)
 - [x] Backend: `/chat` `/confirm` `/cancel` `/health`, one agent per profession (Gemini + IOL tools), written; **untested until GEMINI_API_KEY is set**
@@ -21,8 +21,9 @@ Code freeze ~17:00 · demos ~17:30 (2026-12-12). Updated by the team and Claude 
 - [x] Mod: CONFIRMAR/CANCELAR → emeralds taken → Certificate item (untested in game)
 
 ## Then
-- [ ] Villager professions → specialties (cartographer CEDEARs first; then cleric, farmer, librarian, blacksmith, nitwit)
-- [ ] IOL building + quote board
+- [x] Villager professions → specialties (cartographer CEDEARs first; then cleric, farmer, librarian, blacksmith, nitwit)
+- [x] IOL building + quote board (one per generated village)
+- [x] Bóveda IOL: secret vault under each hall; operator-only lever switches SIMULADOR/DEMO (backend accepts it only from localhost)
 - [ ] Deploy backend on Render (free tier) so judges only install the mod
 - [ ] README demo steps + backup video
 - [x] Removed skeleton demo features
