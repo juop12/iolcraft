@@ -397,7 +397,10 @@ async def real_account_tripwire() -> str | None:
             return f"el saldo en dólares ({usd}) no es el del simulador"
         port = await iol.call("get_portfolio", {})
         for p in (port or {}).get("positions", []):
-            sym = str((p or {}).get("symbol") or (p or {}).get("asset") or "").upper()
+            raw = (p or {}).get("symbol") or (p or {}).get("asset") or ""
+            if isinstance(raw, dict):  # IOL nests the asset: {"SYMBOL": "GGAL", "MARKET": "BCBA", ...}
+                raw = raw.get("SYMBOL") or raw.get("symbol") or str(raw)
+            sym = str(raw).upper()
             if sym and sym not in BY_SYMBOL:
                 return f"la cartera tiene {sym}, que no es del demo"
     except Exception as e:  # noqa: BLE001 - if we can't check, we don't trade
