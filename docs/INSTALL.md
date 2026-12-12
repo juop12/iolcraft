@@ -1,14 +1,17 @@
 # How to install IOL Craft
 
-This works on **Windows, macOS and Linux** and takes about 10 minutes. The server is already online, so you
-don't need to install Python or anything else. Just Minecraft and the mod.
+This works on **Windows, macOS and Linux** and takes about 10 minutes.
+
+> **Our hosted server was turned off after HackaIOL 2026.** To play, also run the backend on your computer
+> ([running the backend locally](LOCAL_BACKEND.md)) and use `backend_url=http://localhost:8000` in step 5.
 
 > **En español, en corto:** instalá el launcher oficial de Minecraft y abrí la versión **Java 26.4** una vez.
 > Bajá este repo como ZIP. Copiá `release/versions/fabric-loader-0.20.1-26.4` a la carpeta `versions` y
 > `release/mods/iolcraft-0.1.0.jar` a la carpeta `mods` de tu carpeta de Minecraft. En el launcher creá una
 > instalación con la versión **release fabric-loader-0.20.1-26.4**, jugá una vez y cerrá. Después, en
-> `config/iolcraft.properties`, poné `access_key=` con la clave que te pasamos por privado. La primera
-> compra puede tardar unos 50 segundos mientras el servidor se despierta.
+> `config/iolcraft.properties`, poné `backend_url=http://localhost:8000` y en `access_key=` la misma clave
+> que `IOLCRAFT_ACCESS_KEY` de tu backend. El servidor público se apagó después de la hackatón, así que
+> hace falta correr el backend propio (ver `LOCAL_BACKEND.md`).
 
 ## 1. Get Minecraft ready
 
@@ -54,10 +57,11 @@ In the launcher go to **Installations → New installation**, choose the version
    `config/iolcraft.properties` in your Minecraft folder.
 2. Open that file with any text editor (Notepad, TextEdit…) and make it look like this:
    ```
-   backend_url=https://iolcraft-backend.onrender.com
-   access_key=the-key-the-team-gave-you
+   backend_url=http://localhost:8000
+   access_key=the same value as IOLCRAFT_ACCESS_KEY in your backend/.env
    ```
-3. Save it. The key is shared privately and is never published in this repo.
+   There's a commented example in [`release/config/iolcraft.properties.example`](../release/config/iolcraft.properties.example).
+3. Save it. Treat the key like a password and never publish it.
 
 ## 6. Play!
 

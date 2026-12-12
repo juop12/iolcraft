@@ -48,12 +48,13 @@ The villagers' reasons are written by an AI. They are part of the game, not fina
 
 ## Play it
 
-You only need Minecraft Java Edition. The server is already online.
+> **The hackathon is over, and our hosted server has been turned off.** You can still play by running the
+> backend on your own computer. With fake prices (`PRICE_SOURCE=mock`) you don't even need an IOL account.
 
-👉 **[Installation guide for Windows, macOS and Linux](docs/INSTALL.md)**
-
-You'll also need an access key, which the team shares privately. It keeps the server from being used by
-bots.
+1. Install the mod: **[installation guide for Windows, macOS and Linux](docs/INSTALL.md)**.
+2. Run the backend: **[running the backend locally](docs/LOCAL_BACKEND.md)**.
+3. Point the game at it: copy [`release/config/iolcraft.properties.example`](release/config/iolcraft.properties.example)
+   into your Minecraft `config/iolcraft.properties` and set your access key.
 
 ## How it works
 
@@ -80,7 +81,6 @@ Minecraft + IOL Craft mod  ──▶  our backend (Python, on Render)  ──▶
 
 ## Good to know
 
-- The free server goes to sleep when nobody uses it. The first action after that can take about 50 seconds.
 - **In creative mode, left-clicking breaks blocks instantly.** Use **right-click** on the Terminal. If you
   break it, the spawn building puts it back within 10 seconds, or you can type `/give @s minecraft:lodestone`
   and place it yourself.

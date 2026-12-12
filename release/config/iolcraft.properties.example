@@ -1,0 +1,11 @@
+# IOL Craft: which backend the mod talks to, and its access key.
+# The mod creates config/iolcraft.properties in your Minecraft folder the first time you play.
+# Edit that file (not this one) to look like this. Lines starting with # are comments.
+#
+# backend_url: where the IOL Craft server runs.
+#   https://iolcraft-backend.onrender.com  -> the hosted server (turned off after HackaIOL 2026)
+#   http://localhost:8000                  -> a backend running on your computer (see docs/LOCAL_BACKEND.md)
+backend_url=http://localhost:8000
+#
+# access_key: must match IOLCRAFT_ACCESS_KEY in that backend's backend/.env. Treat it like a password.
+access_key=paste-your-IOLCRAFT_ACCESS_KEY-here

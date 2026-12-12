@@ -1,7 +1,7 @@
 # Running the backend locally
 
-Normally the mod connects to our server on Render, and you don't need this guide. Use it if you want to run
-the server on your own computer, for development or when Render isn't reachable. The Minecraft side is
+Our hosted server on Render was turned off after HackaIOL 2026, so this is now the way to play: run the
+server on your own computer. The Minecraft side is
 the same as in the [installation guide](INSTALL.md). Only one line of the config changes.
 
 ## 1. Install uv
@@ -73,6 +73,9 @@ In your Minecraft folder, edit `config/iolcraft.properties`:
 backend_url=http://localhost:8000
 access_key=the same value as IOLCRAFT_ACCESS_KEY in backend/.env
 ```
+
+A commented example of this file is in
+[`release/config/iolcraft.properties.example`](../release/config/iolcraft.properties.example).
 
 Restart the game. If something fails, the errors show up in the server window and in
 `logs/latest.log` inside your Minecraft folder.
