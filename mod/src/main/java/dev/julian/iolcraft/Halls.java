@@ -49,6 +49,7 @@ public final class Halls {
 		}
 		ServerLevel level = server.overworld();
 		load(server);
+		ensureSpawnHall(server, level);
 		for (ServerPlayer player : level.players()) {
 			Optional<BlockPos> bell = level.getPoiManager().findClosest(
 					holder -> holder.is(PoiTypes.MEETING), player.blockPosition(), SEARCH_RADIUS, PoiManager.Occupancy.ANY);
@@ -77,6 +78,53 @@ public final class Halls {
 				}
 			}
 			return; // at most one build per cycle
+		}
+	}
+
+	private static final String SPAWN_MARKER = "iolcraft_spawn_hall_built";
+	private static final int SPAWN_DISTANCE = 32; // blocks south of spawn: visible from spawn, clear of the monument
+	private static MinecraftServer spawnHallFor;
+	private static boolean spawnHallDone;
+
+	/**
+	 * Always give every world one IOL hall near spawn (once per world, tracked by a marker file), whatever the
+	 * terrain or villages: the door faces spawn. Village halls are still added on top of this one.
+	 */
+	private static void ensureSpawnHall(MinecraftServer server, ServerLevel level) {
+		if (spawnHallFor != server) {
+			spawnHallFor = server;
+			spawnHallDone = false;
+		}
+		if (spawnHallDone || level.players().isEmpty()) {
+			return;
+		}
+		Path marker = server.getWorldPath(LevelResource.ROOT).resolve(SPAWN_MARKER);
+		if (Files.exists(marker)) {
+			spawnHallDone = true;
+			return;
+		}
+		BlockPos spawn = level.getRespawnData().pos();
+		BlockPos front = spawn.relative(Direction.SOUTH, SPAWN_DISTANCE);
+		level.getChunk(front.getX() >> 4, front.getZ() >> 4); // make sure the ground is generated
+		int floor = groundY(level, front.getX(), front.getZ());
+		BlockPos origin = new BlockPos(front.getX(), floor + Building.PODIUM, front.getZ());
+		try {
+			Building.build(level, origin, Direction.NORTH); // door faces spawn
+		} catch (RuntimeException e) {
+			IolCraft.LOGGER.warn("[iolcraft] could not build the spawn hall", e);
+			return; // try again next cycle
+		}
+		HALLS.add(origin);
+		save(server);
+		spawnHallDone = true;
+		try {
+			Files.writeString(marker, "built\n");
+		} catch (IOException e) {
+			IolCraft.LOGGER.warn("[iolcraft] could not write {}", marker, e);
+		}
+		IolCraft.LOGGER.info("[iolcraft] built spawn IOL hall at {}", origin);
+		for (ServerPlayer p : level.players()) {
+			p.sendSystemMessage(Component.literal("Abrió el Edificio IOL cerca del spawn: caminá hacia el sur.").withStyle(ChatFormatting.GREEN));
 		}
 	}
 
