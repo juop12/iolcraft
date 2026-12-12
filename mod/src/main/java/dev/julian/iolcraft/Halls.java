@@ -16,6 +16,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.StructureTags;
 import net.minecraft.world.entity.ai.village.poi.PoiManager;
 import net.minecraft.world.entity.ai.village.poi.PoiTypes;
 import net.minecraft.world.level.block.Blocks;
@@ -52,6 +53,11 @@ public final class Halls {
 			Optional<BlockPos> bell = level.getPoiManager().findClosest(
 					holder -> holder.is(PoiTypes.MEETING), player.blockPosition(), SEARCH_RADIUS, PoiManager.Occupancy.ANY);
 			if (bell.isEmpty() || NO_SITE.getOrDefault(bell.get(), 0) > server.getTickCount() || hasHallNear(bell.get())) {
+				continue;
+			}
+			// Only bells of WORLD-GENERATED villages count (a player-placed bell never triggers a build).
+			if (!level.structureManager().getStructureWithPieceAt(bell.get(), StructureTags.VILLAGE).getPieces().isEmpty() == false) {
+				NO_SITE.put(bell.get(), server.getTickCount() + RETRY_TICKS * 10);
 				continue;
 			}
 			Site site = findSite(level, bell.get());
@@ -146,8 +152,32 @@ public final class Halls {
 			return null;
 		}
 		int floorY = (int) Math.round((double) sum / n);
+		// Scan the FULL volume the build clears or fills: reject the site if anything is a block entity
+		// (chests, furnaces...) or not natural terrain/vegetation, so a hall never destroys player builds.
+		for (int lx = -Building.HALF_W - 2; lx <= Building.HALF_W + 2; lx++) {
+			for (int lz = -5; lz <= Building.DEPTH + 2; lz++) {
+				BlockPos col = frontCenter.relative(right, lx).relative(back, lz);
+				for (int y = min - 1; y <= floorY + 13; y++) {
+					BlockPos pos = new BlockPos(col.getX(), y, col.getZ());
+					BlockState st = level.getBlockState(pos);
+					if (st.isAir()) {
+						continue;
+					}
+					if (level.getBlockEntity(pos) != null || !natural(st)) {
+						return null;
+					}
+				}
+			}
+		}
 		BlockPos origin = new BlockPos(frontCenter.getX(), floorY, frontCenter.getZ());
 		return new Site(origin, front, max - min);
+	}
+
+	private static boolean natural(BlockState s) {
+		return s.is(BlockTags.DIRT) || s.is(BlockTags.SAND) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.LOGS)
+				|| s.is(BlockTags.LEAVES) || s.is(BlockTags.FLOWERS) || s.is(BlockTags.SAPLINGS) || s.is(BlockTags.SNOW)
+				|| s.is(BlockTags.REPLACEABLE) || s.is(BlockTags.REPLACEABLE_BY_TREES) || s.is(BlockTags.TERRACOTTA)
+				|| s.getBlock() == Blocks.GRAVEL || s.getBlock() == Blocks.CLAY || s.getBlock() == Blocks.SANDSTONE;
 	}
 
 	private static boolean manMade(BlockState s) {
