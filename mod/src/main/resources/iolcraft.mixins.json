@@ -1,0 +1,8 @@
+{
+	"required": true,
+	"package": "dev.julian.iolcraft.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"mixins": ["PlayerListMixin"],
+	"injectors": { "defaultRequire": 1 },
+	"overwrites": { "requireAnnotations": true }
+}

@@ -1,0 +1,23 @@
+{
+	"schemaVersion": 1,
+	"id": "iolcraft",
+	"version": "${version}",
+	"name": "IOL Craft",
+	"description": "Invest with your IOL account from Minecraft: villagers are AI agents that trade through the IOL MCP.",
+	"authors": ["Julian Stiefkens", "fransetti", "Fjmoya-uba"],
+	"license": "CC0-1.0",
+	"icon": "assets/iolcraft/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["dev.julian.iolcraft.IolCraft"]
+	},
+	"mixins": [
+		"iolcraft.mixins.json",
+		{ "config": "iolcraft.client.mixins.json", "environment": "client" }
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4",
+		"java": ">=25"
+	}
+}

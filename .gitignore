@@ -1,0 +1,23 @@
+# secrets: never commit
+.env
+*.env
+!.env.example
+
+# mod build outputs (the release jar lives in release/mods/ and IS committed)
+mod/build/
+mod/run/
+mod/.gradle/
+mod/out/
+mod/dist/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# editors / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store

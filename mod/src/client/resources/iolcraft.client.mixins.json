@@ -1,0 +1,8 @@
+{
+	"required": true,
+	"package": "dev.julian.iolcraft.client.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"client": ["TitleScreenMixin", "HudMixin"],
+	"injectors": { "defaultRequire": 1 },
+	"overwrites": { "requireAnnotations": true }
+}
