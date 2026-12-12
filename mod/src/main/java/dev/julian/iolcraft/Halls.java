@@ -96,8 +96,8 @@ public final class Halls {
 		int bestDist = 0;
 		for (Direction away : Direction.Plane.HORIZONTAL) {
 			Direction side = away.getClockWise();
-			for (int dist = 18; dist <= 42; dist += 4) { // the plaza reaches 9 blocks towards the bell
-				for (int shift : new int[] {0, -8, 8, -16, 16}) {
+			for (int dist = 18; dist <= 70; dist += 4) { // the plaza reaches 9 blocks towards the bell
+				for (int shift : new int[] {0, -8, 8, -16, 16, -24, 24}) {
 					BlockPos front = bell.relative(away, dist).relative(side, shift); // front-center of the hall
 					Site s = evaluate(level, front, away.getOpposite());              // door faces the bell
 					if (s != null && (best == null || s.roughness < best.roughness
@@ -109,6 +109,42 @@ public final class Halls {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * Demo trigger: the world owner/an operator right-clicks a village bell holding an emerald. Builds the hall at the
+	 * best site near that bell; if none passes the safety scan, builds it 14 blocks in front of the player (the
+	 * operator chose the spot). One hall per village still applies.
+	 */
+	public static void forceBuild(ServerLevel level, ServerPlayer player, BlockPos bell) {
+		MinecraftServer server = level.getServer();
+		if (!(server.isSingleplayerOwner(player.nameAndId()) || server.getPlayerList().isOp(player.nameAndId()))) {
+			player.sendSystemMessage(Component.literal("Solo el dueño del mundo puede fundar un Edificio IOL.").withStyle(ChatFormatting.RED));
+			return;
+		}
+		load(server);
+		if (hasHallNear(bell)) {
+			player.sendSystemMessage(Component.literal("Esta aldea ya tiene su Edificio IOL.").withStyle(ChatFormatting.YELLOW));
+			return;
+		}
+		Site site = findSite(level, bell);
+		BlockPos origin;
+		Direction front;
+		if (site != null) {
+			origin = site.origin;
+			front = site.front;
+		} else {
+			Direction facing = player.getDirection();
+			BlockPos spot = player.blockPosition().relative(facing, 14);
+			int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, spot.getX(), spot.getZ());
+			origin = new BlockPos(spot.getX(), y, spot.getZ());
+			front = facing.getOpposite(); // door faces the player
+		}
+		Building.build(level, origin, front);
+		HALLS.add(origin);
+		save(server);
+		IolCraft.LOGGER.info("[iolcraft] hall built by {} at {} facing {}", player.getName().getString(), origin, front);
+		player.sendSystemMessage(Component.literal("¡Edificio IOL fundado en esta aldea!").withStyle(ChatFormatting.GREEN));
 	}
 
 	/** Ground height at a column: below trees, grass and flowers, but stops at water. */
@@ -178,13 +214,14 @@ public final class Halls {
 		return s.is(BlockTags.DIRT) || s.is(BlockTags.SAND) || s.is(BlockTags.BASE_STONE_OVERWORLD) || s.is(BlockTags.LOGS)
 				|| s.is(BlockTags.LEAVES) || s.is(BlockTags.FLOWERS) || s.is(BlockTags.SAPLINGS) || s.is(BlockTags.SNOW)
 				|| s.is(BlockTags.REPLACEABLE) || s.is(BlockTags.REPLACEABLE_BY_TREES) || s.is(BlockTags.TERRACOTTA)
-				|| s.getBlock() == Blocks.GRAVEL || s.getBlock() == Blocks.CLAY || s.getBlock() == Blocks.SANDSTONE;
+				|| s.getBlock() == Blocks.GRAVEL || s.getBlock() == Blocks.CLAY || s.getBlock() == Blocks.SANDSTONE
+				|| s.getBlock() == Blocks.DIRT_PATH;
 	}
 
 	private static boolean manMade(BlockState s) {
 		return s.is(BlockTags.PLANKS, x -> true) || s.is(BlockTags.DOORS, x -> true) || s.is(BlockTags.BEDS, x -> true)
 				|| s.is(BlockTags.STAIRS, x -> true) || s.is(BlockTags.SLABS, x -> true) || s.is(BlockTags.WOOL, x -> true)
-				|| s.is(BlockTags.FENCES, x -> true) || s.getBlock() == Blocks.DIRT_PATH || s.getBlock() == Blocks.COBBLESTONE
+				|| s.is(BlockTags.FENCES, x -> true) || s.getBlock() == Blocks.COBBLESTONE
 				|| s.getBlock() == Blocks.BELL || s.getBlock() == Blocks.HAY_BLOCK || s.getBlock() == Blocks.GLASS_PANE;
 	}
 

@@ -29,6 +29,14 @@ public class ServerPlayerGameModeMixin {
 			cir.setReturnValue(InteractionResult.SUCCESS);
 			return;
 		}
+		if (level instanceof ServerLevel sl && level.getBlockState(hit.getBlockPos()).getBlock() == Blocks.BELL
+				&& stack.getItem() == net.minecraft.world.item.Items.EMERALD) {
+			if (hand == InteractionHand.MAIN_HAND) {
+				dev.julian.iolcraft.Halls.forceBuild(sl, player, hit.getBlockPos());
+			}
+			cir.setReturnValue(InteractionResult.SUCCESS);
+			return;
+		}
 		if (player.isShiftKeyDown() || level.getBlockState(hit.getBlockPos()).getBlock() != Blocks.LODESTONE) {
 			return;
 		}
