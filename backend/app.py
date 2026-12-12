@@ -119,9 +119,12 @@ async def health():
 @app.get("/instruments", dependencies=[Depends(guard)])
 async def instruments():
     out = []
-    for inst in market.INSTRUMENTS:
+    for inst in market.INSTRUMENTS + market.FCI_FUNDS:
         try:
-            out.append(await market.quote(inst["symbol"]))
+            q = await market.quote(inst["symbol"])
+            if inst["instrument_type"] == "fci" and not q.get("price_ars"):
+                continue  # funds only when a quote is available
+            out.append(q)
         except Exception:  # noqa: BLE001 - show the instrument without price
             log.exception("quote %s failed", inst["symbol"])
             out.append({**inst, "price_ars": None, "price_emeralds": None, "day_change_pct": None,
@@ -186,3 +189,71 @@ async def set_mode(body: ModeIn, request: Request):
     mode = market.set_orders_mode(body.mode)
     log.warning("orders mode set to %s by %s (vault lever)", mode, body.player)
     return {"ok": True, "mode": mode}
+
+
+class PlayerOrderIn(BaseModel):
+    player: str = Field(max_length=32)
+    order_id: str = Field(max_length=40)
+
+
+class ProtectIn(BaseModel):
+    player: str = Field(max_length=32)
+    symbol: str = Field(max_length=12)
+    kind: str = Field(pattern="^(stop_loss|take_profit)$")
+    trigger_price_ars: float = Field(gt=0)
+    quantity: int = Field(ge=1, le=50)
+
+
+def _check_player(player: str) -> None:
+    if not player or len(player) > 32:
+        raise HTTPException(status_code=400, detail="bad player")
+
+
+@app.get("/orders", dependencies=[Depends(guard)])
+async def orders(player: str):
+    _check_player(player)
+    try:
+        return {"orders": await market.list_orders(player)}
+    except Exception:  # noqa: BLE001
+        log.exception("orders failed")
+        return {"orders": []}
+
+
+@app.post("/orders/cancel", dependencies=[Depends(guard)])
+async def orders_cancel(body: PlayerOrderIn):
+    log.info("cancel %s %s", body.player, body.order_id)
+    try:
+        return await market.cancel(body.player, body.order_id)
+    except Exception as e:  # noqa: BLE001
+        log.exception("cancel failed")
+        return {"ok": False, "reply": f"Error con IOL: {type(e).__name__}"}
+
+
+@app.post("/orders/settle", dependencies=[Depends(guard)])
+async def orders_settle(body: PlayerOrderIn):
+    try:
+        out = await market.settle(body.player, body.order_id)
+    except Exception as e:  # noqa: BLE001
+        out = _fail(e)
+    log.info("settle %s %s -> %s", body.player, body.order_id, out.get("action"))
+    return out
+
+
+@app.get("/portfolio", dependencies=[Depends(guard)])
+async def portfolio(player: str):
+    _check_player(player)
+    try:
+        return await market.portfolio_view(player)
+    except Exception:  # noqa: BLE001
+        log.exception("portfolio failed")
+        return {"cash_ars": None, "positions": [], "pending": [], "error": "No pude leer la cartera de IOL."}
+
+
+@app.post("/terminal/protect", dependencies=[Depends(guard)])
+async def terminal_protect(body: ProtectIn):
+    log.info("protect %s %s %s %s x%s", body.player, body.kind, body.symbol, body.trigger_price_ars, body.quantity)
+    try:
+        return await market.protect(body.player, body.symbol.upper(), body.kind, body.trigger_price_ars, body.quantity)
+    except Exception as e:  # noqa: BLE001
+        log.exception("protect failed")
+        return {"ok": False, "reply": f"Error con IOL: {type(e).__name__}", "order_id": None}

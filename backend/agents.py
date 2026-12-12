@@ -20,12 +20,14 @@ SPECIALTY = {
     "armorer": ["GGAL", "YPFD"], "weaponsmith": ["GGAL", "YPFD"], "toolsmith": ["GGAL", "YPFD"],
     "cartographer": ["AAPL", "MSFT", "TSLA"],
     "librarian": ["AL30"],
+    "farmer": ["PRCPPEB"],
 }
 PERSONALITY = {  # how far from market the villager prices its offers (patient = further)
     "armorer": 0.03, "weaponsmith": 0.03, "toolsmith": 0.03, "cartographer": 0.02, "librarian": 0.015,
+    "farmer": 0.0,
 }
 TITLES = {"armorer": "Herrero", "weaponsmith": "Herrero", "toolsmith": "Herrero", "cartographer": "Cartógrafo",
-          "librarian": "Bibliotecario", "cleric": "Clérigo", "nitwit": "Aldeano tonto"}
+          "librarian": "Bibliotecario", "farmer": "Granjero", "cleric": "Clérigo", "nitwit": "Aldeano tonto"}
 
 _offers: dict[str, dict] = {}   # villager_id -> offer (with absolute expiry)
 
@@ -76,7 +78,30 @@ async def _ask_gemini(prompt: str, schema: dict) -> dict | None:
         return None
 
 
+async def _fci_offer(villager_id: str) -> dict:
+    """Farmer: an FCI subscription offer (the player BUYS cuotapartes for a fixed amount of pesos)."""
+    fund = market.BY_SYMBOL[SPECIALTY["farmer"][0]]
+    amount = float(iol._env("FCI_OFFER_ARS") or 10000)
+    ai = await _ask_gemini(
+        f"Sos el granjero del Edificio IOL en Minecraft. Ofrecés suscribir {amount:,.0f} pesos al fondo "
+        f"{fund['name']} ({fund['symbol']}), un fondo de plazo fijo/money market en pesos de IOL. Escribí el motivo "
+        "en UNA frase en español rioplatense (máx 110 caracteres), en primera persona, comparando con sembrar y "
+        "cosechar de a poco. No prometas ganancias.",
+        {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]})
+    reason = str((ai or {}).get("reason") or "")[:140] or \
+        "Como sembrar trigo: ponés de a poco en un fondo de corto plazo y la plata trabaja todos los días."
+    em = market.emeralds(amount)
+    # side is the VILLAGER's side, like every offer: "sell" = the villager sells, the player buys
+    return {"villager_id": villager_id, "kind": "offer", "side": "sell", "symbol": fund["symbol"],
+            "name": fund["name"], "instrument_type": "fci", "quantity": 1, "fci": True, "amount_ars": amount,
+            "offer_price_ars": amount, "market_price_ars": amount, "offer_emeralds": em, "market_emeralds": em,
+            "reason": reason, "sign": f"Fondo {fund['name'][:16]}: {em} esmeraldas",
+            "_expires_at": time.time() + OFFER_TTL_S}
+
+
 async def _trade_offer(villager_id: str, profession: str) -> dict:
+    if profession == "farmer":
+        return await _fci_offer(villager_id)
     symbols = SPECIALTY[profession]
     quotes = [await market.quote(s) for s in symbols]
     quotes = [q for q in quotes if q.get("price_ars")]
@@ -189,8 +214,10 @@ async def accept_offer(player: str, villager_id: str, expected_symbol: str = "",
                 "certificate": None}
     # the villager SELLS -> the player BUYS with a limit order (and vice versa)
     player_side = "buy" if o["side"] == "sell" else "sell"
-    res = await market.place(player, o["symbol"], player_side, int(o["quantity"]), "limit",
-                             float(o["offer_price_ars"]), f"Oferta del aldeano: {o['reason']}")
+    order_type = "subscription" if o.get("fci") else "limit"
+    res = await market.place(player, o["symbol"], player_side, int(o["quantity"]), order_type,
+                             float(o["offer_price_ars"]), f"Oferta del aldeano: {o['reason']}"[:140],
+                             villager_id=villager_id)
     if res["ok"]:
         _offers.pop(villager_id, None)  # the villager will publish a new one
     return res

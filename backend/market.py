@@ -1,5 +1,5 @@
+"""Demo instruments, quotes (server-side, trusted), the order gate and the order book."""
 import asyncio
-"""Demo instruments, quotes (server-side, trusted) and the order gate."""
 import datetime as dt
 import json
 import math
@@ -18,7 +18,12 @@ INSTRUMENTS = [
     {"symbol": "YPFD", "name": "YPF", "instrument_type": "accion", "market": "BCBA"},
     {"symbol": "AL30", "name": "Bonar 2030", "instrument_type": "bono", "market": "BCBA"},
 ]
-BY_SYMBOL = {i["symbol"]: i for i in INSTRUMENTS}
+# FCI (mutual fund) for the farmer. Real IOL fund from get_fci_funds: Premier Renta Corto Plazo En Pesos
+# (plazo_fijo_pesos, money-market style). Subscriptions go by amount (validate_fci_subscription/subscribe_fci).
+FCI_FUNDS = [
+    {"symbol": "PRCPPEB", "name": "Premier Renta Corto Plazo", "instrument_type": "fci", "market": "BCBA"},
+]
+BY_SYMBOL = {i["symbol"]: i for i in INSTRUMENTS + FCI_FUNDS}
 
 _cache: dict[str, tuple[float, dict]] = {}
 
@@ -37,7 +42,8 @@ def emeralds(ars: float) -> int:
 # ---- Price source: real IOL MCP (default) or MOCK test mode ------------------------------------
 # PRICE_SOURCE=mock: fake but plausible prices and MOCK certificates, no IOL call at all, so the mod
 # still works if the MCP is down. Never sends orders anywhere.
-MOCK_BASE = {"AAPL": 29800.0, "MSFT": 26500.0, "TSLA": 40000.0, "GGAL": 5100.0, "YPFD": 5750.0, "AL30": 89000.0}
+MOCK_BASE = {"AAPL": 29800.0, "MSFT": 26500.0, "TSLA": 40000.0, "GGAL": 5100.0, "YPFD": 5750.0, "AL30": 89000.0,
+             "PRCPPEB": 1500.0}
 
 
 def price_source() -> str:
@@ -127,7 +133,17 @@ async def quote(symbol: str) -> dict:
     hit = _cache.get(symbol)
     if hit and time.time() - hit[0] < CACHE_S:
         return hit[1]
-    q = await iol.call("get_asset_quote", {"symbol": symbol, "market": inst["market"], "term": "t1"})
+    try:
+        q = await iol.call("get_asset_quote", {"symbol": symbol, "market": inst["market"], "term": "t1"})
+    except Exception:  # noqa: BLE001
+        if inst["instrument_type"] != "fci":
+            raise
+        q = {}  # funds may have no exchange quote: subscriptions go by amount
+    if inst["instrument_type"] == "fci" and not (isinstance(q, dict) and q.get("trade")):
+        data = {**inst, "price_ars": None, "units_per_lot": 1, "price_emeralds": None, "day_change_pct": None,
+                "high_52w": None, "low_52w": None}
+        _cache[symbol] = (time.time(), data)
+        return data
     trade = q.get("trade", {}) if isinstance(q, dict) else {}
     price = _num(trade.get("lot_price"))
     units = int(_num(trade.get("units_per_lot")) or 1)
@@ -148,12 +164,15 @@ async def quote(symbol: str) -> dict:
 
 
 async def place(player: str, symbol: str, side: str, lots: int, order_type: str, limit_price: float | None,
-                rationale: str) -> dict:
+                rationale: str, villager_id: str | None = None) -> dict:
     """Validate with IOL and (only if ORDERS_MODE=simulator) place. All amounts server-side."""
     if symbol not in BY_SYMBOL or side not in ("buy", "sell") or not 1 <= lots <= 50:
         return {"ok": False, "reply": "Operación inválida.", "emeralds_delta": 0, "certificate": None}
     q = await quote(symbol)
-    price = limit_price if order_type == "limit" else q["price_ars"]
+    if q["instrument_type"] == "fci":  # subscriptions go by amount: offer amount, else quote, else FCI_UNIT_ARS
+        price = limit_price or q.get("price_ars") or float(iol._env("FCI_UNIT_ARS") or 10000)
+    else:
+        price = limit_price if order_type == "limit" else q["price_ars"]
     if not price:
         return {"ok": False, "reply": "No hay precio para ese activo ahora.", "emeralds_delta": 0, "certificate": None}
     total = price * lots
@@ -163,6 +182,11 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
                 "certificate": None}
     if price_source() == "mock" and side == "sell":
         return {"ok": False, "reply": "En modo prueba solo se puede comprar.", "emeralds_delta": 0, "certificate": None}
+    if q["instrument_type"] == "fci":
+        if side != "buy":
+            return {"ok": False, "reply": "Los fondos solo se suscriben desde acá.", "emeralds_delta": 0,
+                    "certificate": None}
+        order_type = "subscription"
     # Reserve the amount atomically (per player AND global cap), released if the order fails.
     async with _CAP_LOCK:
         max_day = float(iol._env("MAX_DAILY_ARS") or 500000)
@@ -175,8 +199,12 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
         _daily_add("*", total)
     ok = False
     try:
-        out = await _place_inner(player, symbol, side, lots, order_type, price, total, q)
+        out = await _place_inner(player, symbol, side, lots, order_type, price, total, q, rationale)
         ok = bool(out.get("ok"))
+        number, expires = out.pop("_number", None), out.pop("_expires_at", None)
+        if ok:
+            out = await _record(player, symbol, side, lots, order_type, price, total, q, number, expires,
+                                villager_id, out)
         return out
     finally:
         if not ok:
@@ -185,9 +213,11 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
                 _daily_add("*", -total)
 
 
-async def _place_inner(player, symbol, side, lots, order_type, price, total, q):
+async def _place_inner(player, symbol, side, lots, order_type, price, total, q, rationale="unspecified"):
     if price_source() == "mock":
         return _result(player, symbol, side, lots, order_type, price, total, q, "MOCK", "prueba (precios falsos)")
+    if order_type == "subscription":
+        return await _subscribe_fci(player, symbol, lots, price, total, q, rationale)
     args = {"asset": symbol, "market": q["market"], "side": side, "type": order_type, "settlement_term": "t1",
             "rationale": rationale[:200] or "unspecified"}
     if order_type == "market" and side == "buy":
@@ -214,24 +244,74 @@ async def _place_inner(player, symbol, side, lots, order_type, price, total, q):
         if not isinstance(placed, dict) or placed.get("is_error") or placed.get("error"):
             return {"ok": False, "reply": f"IOL rechazó la orden: {str(placed)[:160]}", "emeralds_delta": 0,
                     "certificate": None}
-        number = str(placed.get("order_id") or placed.get("order_number") or placed.get("id") or "?")
-        status = str(placed.get("status") or "enviada")
+        pr = placed.get("result", placed) if isinstance(placed.get("result"), dict) else placed
+        number = str(pr.get("order_id") or pr.get("order_number") or pr.get("transaction_id") or pr.get("id") or "?")
+        status = str(pr.get("status") or "enviada")
+        out = _result(player, symbol, side, lots, order_type, price, total, q, number, status)
+        out["_expires_at"] = _expiry_from(pr) or _expiry_from(v)
+        return out
 
-    return _result(player, symbol, side, lots, order_type, price, total, q, number, status)
+    out = _result(player, symbol, side, lots, order_type, price, total, q, number, status)
+    out["_expires_at"] = _expiry_from(v)
+    return out
+
+
+async def _subscribe_fci(player, symbol, lots, price, total, q, rationale) -> dict:
+    """FCI subscription by amount: validate_fci_subscription -> (simulator only) subscribe_fci."""
+    args = {"asset": symbol, "amount": round(total, 2), "rationale": (rationale or "unspecified")[:140]}
+    raw = await iol.call("validate_fci_subscription", args)
+    v = raw.get("result", raw) if isinstance(raw, dict) else {}
+    if not isinstance(v, dict) or not v.get("validation_id"):
+        if isinstance(v, dict) and (v.get("confirmation_url") or v.get("requires_ddjj")):
+            return {"ok": False, "reply": "Este fondo pide aceptar su reglamento en IOL antes de suscribir.",
+                    "emeralds_delta": 0, "certificate": None}
+        msgs = v.get("messages") if isinstance(v, dict) else None
+        msg = "; ".join(m.get("message", "") for m in msgs if isinstance(m, dict)) if msgs else str(raw)[:160]
+        return {"ok": False, "reply": f"IOL no validó la suscripción: {msg}", "emeralds_delta": 0, "certificate": None}
+    number, status = "DEMO", "suscripción demo (no enviada)"
+    if orders_mode() == "simulator":
+        trip = await real_account_tripwire()
+        if trip:
+            return {"ok": False, "reply": f"Bloqueado por seguridad: {trip}", "emeralds_delta": 0, "certificate": None}
+        placed = await iol.call("subscribe_fci", {**args, "validation_id": v["validation_id"]})
+        if not isinstance(placed, dict) or placed.get("is_error") or placed.get("error"):
+            return {"ok": False, "reply": f"IOL rechazó la suscripción: {str(placed)[:160]}", "emeralds_delta": 0,
+                    "certificate": None}
+        pr = placed.get("result", placed) if isinstance(placed.get("result"), dict) else placed
+        number = str(pr.get("order_id") or pr.get("transaction_id") or pr.get("id") or "?")
+        status = str(pr.get("status") or "suscripta")
+    return _result(player, symbol, "buy", lots, "subscription", price, total, q, number, status)
+
+
+def _expiry_from(d) -> float | None:
+    """Expiry of an order if IOL returned one (epoch seconds), else None."""
+    if not isinstance(d, dict):
+        return None
+    for k in ("expires_at", "expiration", "valid_until", "validity", "expiration_date"):
+        val = d.get(k)
+        if isinstance(val, (int, float)) and val > 1e9:
+            return float(val)
+        if isinstance(val, str):
+            try:
+                return dt.datetime.fromisoformat(val.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+    return None
 
 
 def _result(player: str, symbol: str, side: str, lots: int, order_type: str, price: float, total: float, q: dict,
             number: str, status: str) -> dict:
     em = emeralds(total)
     verb = "Compraste" if side == "buy" else "Vendiste"
-    kind = "a mercado" if order_type == "market" else f"con orden límite a {price:,.0f} pesos"
+    kind = {"market": "a mercado", "subscription": "(suscripción a fondo)"}.get(
+        order_type, f"con orden límite a {price:,.0f} pesos")
     suffix = {"DEMO": " (DEMO: validada por IOL, no enviada)",
               "MOCK": " (MODO PRUEBA: precios falsos, sin IOL)"}.get(number, f" (orden n° {number})")
     cert = None if side == "sell" else {
         "symbol": symbol, "name": q["name"], "instrument_type": q["instrument_type"], "quantity": lots,
         "price_ars": round(price, 2), "order_number": number, "status": status}
     return {"ok": True, "reply": f"{verb} {lots} {q['name']} {kind}{suffix}.",
-            "emeralds_delta": -em if side == "buy" else em, "certificate": cert}
+            "emeralds_delta": -em if side == "buy" else em, "certificate": cert, "_number": number}
 
 
 # ---- Orders mode (DEMO "off" vs "simulator") -------------------------------------------------
@@ -281,3 +361,294 @@ async def real_account_tripwire() -> str | None:
     except Exception as e:  # noqa: BLE001 - if we can't check, we don't trade
         return f"no pude verificar la cuenta ({type(e).__name__})"
     return None
+
+
+# ---- Order book (per player, gitignored backend/.orders.json) ------------------------------------
+# Every order placed through place()/protect() is recorded. Market orders and FCI subscriptions are
+# delivered inline (certificate/emeralds in the same response) and stored as executed+delivered.
+# Limit orders are PENDING: the buyer's emeralds (or the seller's certificate) are reserved by the mod;
+# /orders/settle delivers exactly once when the order is executed, or refunds when cancelled/expired.
+# DEMO/MOCK limit orders are simulated: they fill when the market crosses the limit price, or after
+# DEMO_FILL_AFTER_S seconds (default 60) so the demo shows a delivery; otherwise they expire.
+ORDERS_FILE = iol.ENV_FILE.with_name(".orders.json")
+_ORDERS_LOCK = asyncio.Lock()
+FINAL = ("executed", "cancelled", "expired")
+
+
+def _orders_load() -> dict:
+    try:
+        d = json.loads(ORDERS_FILE.read_text())
+        if isinstance(d, dict) and isinstance(d.get("orders"), list):
+            return d
+    except (OSError, ValueError):
+        pass
+    return {"seq": 0, "orders": []}
+
+
+def _orders_save(d: dict) -> None:
+    tmp = ORDERS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False))
+    tmp.replace(ORDERS_FILE)
+
+
+def _end_of_day() -> float:
+    now = dt.datetime.now()
+    return dt.datetime.combine(now.date(), dt.time(23, 59, 59)).timestamp()
+
+
+def _public_order(o: dict) -> dict:
+    out = {k: v for k, v in o.items() if not k.startswith("_")}
+    out["expires_in_s"] = max(0, int(o["expires_at"] - time.time())) if o.get("expires_at") else None
+    return out
+
+
+async def _record(player, symbol, side, lots, order_type, price, total, q, number, expires, villager_id, out):
+    kind = {"subscription": "market"}.get(order_type, order_type)
+    pending = order_type == "limit"
+    async with _ORDERS_LOCK:
+        d = _orders_load()
+        d["seq"] += 1
+        if number in (None, "", "?", "DEMO", "MOCK"):
+            prefix = number if number in ("DEMO", "MOCK") else "L"
+            oid = f"{prefix}-{d['seq']}"
+        else:
+            oid = str(number)
+        rec = {"id": oid, "player": player, "symbol": symbol, "name": q["name"],
+               "instrument_type": q["instrument_type"], "side": side, "quantity": lots,
+               "price_ars": round(price, 2), "total_ars": round(total, 2), "kind": kind,
+               "villager_id": villager_id, "status": "pending" if pending else "executed",
+               "delivered": not pending, "created_at": time.time(),
+               "expires_at": (expires or _end_of_day()) if pending else None,
+               "_iol_id": None if number in (None, "", "?", "DEMO", "MOCK") else str(number),
+               "_simulated": number in ("DEMO", "MOCK"),
+               "_emeralds": emeralds(total), "_certificate": out.get("certificate") or {
+                   "symbol": symbol, "name": q["name"], "instrument_type": q["instrument_type"], "quantity": lots,
+                   "price_ars": round(price, 2), "order_number": oid, "status": "ejecutada"}}
+        d["orders"].append(rec)
+        _orders_save(d)
+    out["order_id"] = oid
+    out["pending"] = pending
+    if pending:
+        # nothing is delivered yet: buyer's emeralds are reserved now, seller's certificate is reserved by the mod
+        out["certificate"] = None
+        out["emeralds_delta"] = -rec["_emeralds"] if side == "buy" else 0
+        out["expires_in_s"] = max(0, int(rec["expires_at"] - time.time()))
+        out["reply"] = (f"Orden límite enviada: {'comprás' if side == 'buy' else 'vendés'} {lots} {q['name']} a "
+                        f"{price:,.0f} pesos. Queda pendiente; puede no ejecutarse.")
+    return out
+
+
+def _map_status(raw) -> str | None:
+    """IOL order status text -> pending|executed|cancelled|expired (None if unknown)."""
+    r = raw.get("result", raw) if isinstance(raw, dict) else raw
+    st = r.get("status") or r.get("estado") or r.get("state") if isinstance(r, dict) else r
+    t = str(st or "").lower()
+    if not t:
+        return None
+    if any(w in t for w in ("terminad", "ejecutad", "executed", "filled", "complet")):
+        return "executed"
+    if any(w in t for w in ("cancel", "rechaz", "reject")):
+        return "cancelled"
+    if any(w in t for w in ("venc", "expir")):
+        return "expired"
+    return "pending"
+
+
+async def _refresh(o: dict) -> None:
+    """Update one pending order's status (caller holds _ORDERS_LOCK and saves)."""
+    if o["status"] != "pending" or o["kind"] in ("stop_loss", "take_profit"):
+        return
+    now = time.time()
+    if o.get("_simulated"):
+        crossed = False
+        try:
+            mkt = (await quote(o["symbol"])).get("price_ars")
+            if mkt:
+                crossed = mkt <= o["price_ars"] if o["side"] == "buy" else mkt >= o["price_ars"]
+        except Exception:  # noqa: BLE001
+            pass
+        fill_after = float(iol._env("DEMO_FILL_AFTER_S") or 60)
+        if crossed or (fill_after > 0 and now - o["created_at"] >= fill_after):
+            o["status"] = "executed"
+        elif o.get("expires_at") and now >= o["expires_at"]:
+            o["status"] = "expired"
+        return
+    if o.get("_iol_id") and str(o["_iol_id"]).isdigit():
+        try:
+            st = _map_status(await iol.call("get_order_status", {"order_id": int(o["_iol_id"])}))
+            if st:
+                o["status"] = st
+        except Exception:  # noqa: BLE001 - keep the last known status
+            pass
+    if o["status"] == "pending" and o.get("expires_at") and now >= o["expires_at"]:
+        o["status"] = "expired"
+
+
+async def list_orders(player: str) -> list[dict]:
+    async with _ORDERS_LOCK:
+        d = _orders_load()
+        mine = [o for o in d["orders"] if o["player"] == player]
+        for o in mine:
+            await _refresh(o)
+        _orders_save(d)
+        return [_public_order(o) for o in sorted(mine, key=lambda o: o["created_at"], reverse=True)[:30]]
+
+
+async def cancel(player: str, order_id: str) -> dict:
+    async with _ORDERS_LOCK:
+        d = _orders_load()
+        o = next((o for o in d["orders"] if o["id"] == order_id and o["player"] == player), None)
+        if not o:
+            return {"ok": False, "reply": "No encontré esa orden."}
+        await _refresh(o)
+        if o["status"] != "pending":
+            _orders_save(d)
+            return {"ok": False, "reply": f"La orden ya está {o['status']}."}
+        if o.get("_iol_id") and not o.get("_simulated"):
+            if not str(o["_iol_id"]).isdigit():
+                return {"ok": False, "reply": "No puedo cancelar esa orden en IOL."}
+            if o["kind"] in ("stop_loss", "take_profit"):
+                res = await iol.call("delete_stop_loss_or_take_profit",
+                                     {"alert_id": str(o["_iol_id"]), "rationale": "Cancelada desde Minecraft"})
+            else:
+                res = await iol.call("cancel_order", {"order_id": int(o["_iol_id"]),
+                                                      "rationale": "Cancelada desde Minecraft"})
+            if not isinstance(res, dict) or res.get("is_error") or res.get("error"):
+                return {"ok": False, "reply": f"IOL no canceló la orden: {str(res)[:160]}"}
+        o["status"] = "cancelled"
+        if o["kind"] in ("stop_loss", "take_profit"):
+            o["delivered"] = True  # nothing was reserved
+        _orders_save(d)
+    return {"ok": True, "reply": f"Cancelaste la orden {order_id}. Pedí la devolución en la Bóveda o al aldeano."}
+
+
+async def settle(player: str, order_id: str) -> dict:
+    """Deliver exactly once: certificate/emeralds when executed, refund when cancelled/expired."""
+    async with _ORDERS_LOCK:
+        d = _orders_load()
+        o = next((o for o in d["orders"] if o["id"] == order_id and o["player"] == player), None)
+        if not o or o["delivered"] or o["kind"] in ("stop_loss", "take_profit"):
+            return {"ok": False, "reply": "Nada para entregar.", "emeralds_delta": 0, "certificate": None}
+        await _refresh(o)
+        if o["status"] == "executed":
+            o["delivered"] = True
+            if o["side"] == "buy":
+                out = {"ok": True, "action": "certificate", "emeralds_delta": 0,
+                       "certificate": {**o["_certificate"], "order_number": o["id"], "status": "ejecutada"},
+                       "reply": f"Se ejecutó tu orden: recibiste {o['quantity']} {o['name']}."}
+            else:
+                out = {"ok": True, "action": "emeralds", "emeralds_delta": o["_emeralds"], "certificate": None,
+                       "reply": f"Se ejecutó tu venta de {o['quantity']} {o['name']}: recibiste {o['_emeralds']} esmeraldas."}
+        elif o["status"] in ("cancelled", "expired"):
+            o["delivered"] = True
+            out = {"ok": True, "action": "refund", "certificate": None,
+                   "emeralds_delta": o["_emeralds"] if o["side"] == "buy" else 0,
+                   "certificate_back": o["side"] == "sell",
+                   "reply": f"Tu orden {'venció' if o['status'] == 'expired' else 'se canceló'}: te devolvemos lo reservado."}
+            if o["side"] == "buy":  # give the daily-cap reservation back
+                async with _CAP_LOCK:
+                    _daily_add(player, -o["total_ars"])
+                    _daily_add("*", -o["total_ars"])
+        else:
+            _orders_save(d)
+            return {"ok": False, "reply": "La orden sigue pendiente.", "emeralds_delta": 0, "certificate": None}
+        _orders_save(d)
+        out["order_id"] = o["id"]
+        return out
+
+
+# ---- Portfolio view (Bóveda) ----------------------------------------------------------------------
+async def portfolio_view(player: str) -> dict:
+    pending = [o for o in await list_orders(player) if o["status"] == "pending"]
+    recorded = price_source() == "mock" or orders_mode() != "simulator"
+    positions: list[dict] = []
+    cash = None
+    if recorded:
+        # DEMO/MOCK: nothing reached IOL, so the portfolio is what this player bought here
+        async with _ORDERS_LOCK:
+            mine = [o for o in _orders_load()["orders"] if o["player"] == player and o["status"] == "executed"
+                    and o["kind"] not in ("stop_loss", "take_profit")]
+        qty: dict[str, int] = {}
+        spent = 0.0
+        for o in mine:
+            sign = 1 if o["side"] == "buy" else -1
+            qty[o["symbol"]] = qty.get(o["symbol"], 0) + sign * int(o["quantity"])
+            spent += sign * float(o["total_ars"])
+        for sym, n in qty.items():
+            if n <= 0 or sym not in BY_SYMBOL:
+                continue
+            try:
+                px = (await quote(sym)).get("price_ars") or 0
+            except Exception:  # noqa: BLE001
+                px = 0
+            inst = BY_SYMBOL[sym]
+            positions.append({"symbol": sym, "name": inst["name"], "instrument_type": inst["instrument_type"],
+                              "quantity": n, "value_ars": round(px * n, 2), "value_emeralds": emeralds(px * n) if px else 0})
+        cash = round(float(iol._env("MOCK_CASH_ARS") or 10_000_000) - spent, 2)
+    else:
+        port = await iol.call("get_portfolio", {})
+        rows = (port or {}).get("positions", []) if isinstance(port, dict) else []
+        for p in rows:
+            if not isinstance(p, dict):
+                continue
+            title = p.get("title") if isinstance(p.get("title"), dict) else {}
+            sym = str(p.get("symbol") or p.get("asset") or title.get("symbol") or "").upper()
+            inst = BY_SYMBOL.get(sym, {"name": sym, "instrument_type": str(p.get("type") or title.get("type") or "")})
+            val = _num(p.get("valuation") or p.get("value") or p.get("valorizado")) or 0.0
+            positions.append({"symbol": sym, "name": inst["name"], "instrument_type": inst["instrument_type"],
+                              "quantity": _num(p.get("quantity") or p.get("cantidad")) or 0,
+                              "value_ars": round(val, 2), "value_emeralds": emeralds(val) if val else 0})
+        try:
+            bal = await iol.call("get_balance", {})
+            cash = _num(bal["arg_ars"]["totals"]["t0"])
+        except Exception:  # noqa: BLE001
+            cash = None
+    return {"cash_ars": cash, "positions": positions, "pending": pending}
+
+
+# ---- Stop loss / take profit (Terminal) ----------------------------------------------------------
+async def protect(player: str, symbol: str, kind: str, trigger_price_ars: float, lots: int) -> dict:
+    fail = lambda r: {"ok": False, "reply": r, "order_id": None}  # noqa: E731
+    if symbol not in BY_SYMBOL or BY_SYMBOL[symbol]["instrument_type"] == "fci" or kind not in ("stop_loss", "take_profit") \
+            or not 1 <= lots <= 50:
+        return fail("Operación inválida.")
+    q = await quote(symbol)
+    mkt = q.get("price_ars")
+    if not mkt:
+        return fail("No hay precio para ese activo ahora.")
+    t = float(trigger_price_ars)
+    if kind == "stop_loss" and not (mkt * 0.7 <= t < mkt):
+        return fail(f"El stop loss tiene que estar debajo del mercado ({mkt:,.0f}) y no más de 30% abajo.")
+    if kind == "take_profit" and not (mkt < t <= mkt * 1.3):
+        return fail(f"El take profit tiene que estar arriba del mercado ({mkt:,.0f}) y no más de 30% arriba.")
+    total = t * lots
+    if total > float(iol._env("MAX_ORDER_ARS") or 100000):
+        return fail(f"Supera el tope por operación ({float(iol._env('MAX_ORDER_ARS') or 100000):,.0f} pesos).")
+    label = "Stop loss" if kind == "stop_loss" else "Take profit"
+    number, simulated = None, True
+    if price_source() != "mock" and orders_mode() == "simulator":
+        trip = await real_account_tripwire()
+        if trip:
+            return fail(f"Bloqueado por seguridad: {trip}")
+        res = await iol.call("create_stop_loss_or_take_profit", {
+            "asset": symbol, "market": q["market"], "type": kind, "trigger_price": round(t, 2),
+            "quantity": lots * int(q.get("units_per_lot") or 1), "rationale": "Protección desde la Terminal IOL"})
+        r = res.get("result", res) if isinstance(res, dict) else {}
+        if not isinstance(r, dict) or res.get("is_error") or res.get("error"):
+            return fail(f"IOL no aceptó el {label.lower()}: {str(res)[:160]}")
+        number = str(r.get("alert_id") or r.get("id") or "?")
+        simulated = False
+    async with _ORDERS_LOCK:
+        d = _orders_load()
+        d["seq"] += 1
+        oid = number if number and number != "?" else f"{'SL' if kind == 'stop_loss' else 'TP'}-{d['seq']}"
+        d["orders"].append({"id": oid, "player": player, "symbol": symbol, "name": q["name"],
+                            "instrument_type": q["instrument_type"], "side": "sell", "quantity": lots,
+                            "price_ars": round(t, 2), "total_ars": round(total, 2), "kind": kind,
+                            "villager_id": None, "status": "pending", "delivered": True, "created_at": time.time(),
+                            "expires_at": None, "_iol_id": None if simulated else number, "_simulated": simulated,
+                            "_emeralds": emeralds(total), "_certificate": None})
+        _orders_save(d)
+    demo = " (DEMO: no enviado a IOL)" if simulated else ""
+    return {"ok": True, "reply": f"{label} activo: si {q['name']} llega a {t:,.0f} pesos se venden {lots}{demo}.",
+            "order_id": oid}
