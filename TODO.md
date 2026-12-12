@@ -10,18 +10,20 @@ Code freeze ~17:00 · demos ~17:30 (2026-12-12). Updated by the team and Claude 
 
 ## Now: thinnest end-to-end slice
 - [ ] Julian: put `GEMINI_API_KEY` in `backend/.env` (never in chat or git)
-- [ ] Julian: confirm in claude.ai that the IOL connector uses the **team simulator** account
-- [ ] Backend: install Python deps (needs Julian's OK: fastapi, uvicorn, google-genai, mcp)
-- [ ] Backend: `iol_login.py`, one-time IOL OAuth login → token in `backend/.env`. Fallback: `claude -p` runner
-- [ ] Backend: `/chat` endpoint, a villager agent (Gemini + IOL MCP tools), read-only first (quotes, portfolio)
-- [ ] Backend: simulator guard, refuse orders if the balance doesn't look like the sim account
-- [ ] Mod: talk to a villager (chat) → HTTP to backend → reply shown in chat
-- [ ] Mod: confirmation sign / prompt → `validate_order` → `place_order` → Certificate item
+- [ ] Julian: ask organizers whether orders from the MCP go to the SIMULATOR (account also has the real market). Until then ORDERS_MODE stays off
+- [x] Anti-abuse: access key header (`IOLCRAFT_ACCESS_KEY`), rate limits per IP/player, daily cap, input size limits, API docs off
+- [ ] End-to-end test in game: chat with cartographer → quote → CONFIRMAR → certificate
+- [x] Backend: Python deps in `backend/.venv`
+- [x] Backend: `iol_login.py` IOL OAuth login works; backend reaches the IOL MCP alone (42 tools)
+- [x] Backend: `/chat` `/confirm` `/cancel` `/health`, one agent per profession (Gemini + IOL tools), written; **untested until GEMINI_API_KEY is set**
+- [x] Safety: `ORDERS_MODE=off` by default, so orders are validated but NEVER sent; per-order cap `MAX_ORDER_ARS`; the LLM never gets order tools
+- [x] Mod: chat near a villager → backend → reply in chat (builds + loads; in-game round trip untested)
+- [x] Mod: CONFIRMAR/CANCELAR → emeralds taken → Certificate item (untested in game)
 
 ## Then
 - [ ] Villager professions → specialties (cartographer CEDEARs first; then cleric, farmer, librarian, blacksmith, nitwit)
 - [ ] IOL building + quote board
 - [ ] Deploy backend on Render (free tier) so judges only install the mod
 - [ ] README demo steps + backup video
-- [ ] Remove skeleton demo features (piston, Chiqui Thanos, corner HUD) or adapt them
+- [x] Removed skeleton demo features
 - [ ] Julian: commit the final jar in `release/mods/`
