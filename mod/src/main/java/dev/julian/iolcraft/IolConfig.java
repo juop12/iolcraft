@@ -10,7 +10,7 @@ import net.fabricmc.loader.api.FabricLoader;
 
 /** Reads config/iolcraft.properties in the game folder; creates it with defaults if missing. */
 public final class IolConfig {
-	private static final String DEFAULT_BACKEND_URL = "http://localhost:8000";
+	private static final String DEFAULT_BACKEND_URL = "https://iolcraft-backend.onrender.com";
 	private static String backendUrl = DEFAULT_BACKEND_URL;
 	private static String accessKey = "";
 
