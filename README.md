@@ -1,8 +1,12 @@
-# IOL Craft: invest with IOL from Minecraft
+# IOL Craft
 
 <p align="center"><img src="docs/img/iolcraft-logo.jpg" width="360" alt="IOL Craft logo"></p>
 
-Hackathon project for **HackaIOL 2026** (ITBA × IOL Inversiones) by team **Latverians**.
+**Learn to invest by playing Minecraft.** IOL Craft is a Minecraft mod that puts a small stock exchange in
+your world. Your emeralds become pesos, villagers turn into traders, and every trade you make goes to
+InvertirOnline (IOL) for real, inside IOL's practice account.
+
+Made by team **Latverians** for **HackaIOL 2026** (ITBA × IOL Inversiones).
 
 ## 🎬 Trailer
 
@@ -14,106 +18,128 @@ Hackathon project for **HackaIOL 2026** (ITBA × IOL Inversiones) by team **Latv
   <b><a href="docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4">▶ Watch the trailer (58 s)</a></b>
 </p>
 
-Trailer source (scenes, voice-over, music synthesized in code): [`trailer/`](trailer/).
+## What you can do in the game
 
-Every village has an **Edificio IOL**. At its **Terminal** you buy and sell at market price; its
-**villagers are AI agents** that publish limit-order offers on signs over their heads. Everything goes
-through the **IOL MCP** against the hackathon **simulator** account. Emeralds are pesos
-(1 emerald = $1,000 by default), and every investment comes back as a **Certificate** item.
-Full spec (Spanish): [`docs/idea.md`](docs/idea.md).
+- **Visit the IOL building.** A white stone exchange with columns and a purple roof that says IOL. One
+  appears near spawn in every world, and another one in each village.
+- **Check prices on the Pizarra.** A board inside the building with live prices for shares, CEDEARs,
+  bonds and a fund.
+- **Buy and sell at the Terminal.** Right-click the lodestone in the middle of the hall. Pick an asset, see
+  its price in emeralds, today's change and its yearly high and low, then buy or sell. You can also set a
+  stop loss or a take profit.
+- **Trade with villagers.** Each villager at a stall shows an offer over its head, like *"Vendo YPF a 6
+  esmeraldas"*. Right-click it and a normal Minecraft trade window opens. Accepting sends a limit order,
+  and when it fills, your certificate shows up in your inventory by itself.
+- **Get advice.** The cleric comments on your portfolio. The nitwit repeats yesterday's hype, as an example
+  of what *not* to do.
+- **Keep your certificates.** Every investment is a **Certificate**, a named paper item showing what you
+  bought, how much and at what price. A secret vault (the **Bóveda**) under the hall shows your portfolio
+  and pending orders.
 
-> Simulator only: no real money moves. Offers show a reason but are not financial advice.
+1 emerald = $1,000 pesos.
+
+## Is any real money involved?
+
+No. The mod only uses **IOL's simulator**, the practice account the hackathon gave us. The orders are
+real IOL orders, but the money is not. Before sending any order, the backend also checks that the
+account really is the simulator one. If it isn't, nothing is sent.
+
+The villagers' reasons are written by an AI. They are part of the game, not financial advice.
+
+## Play it
+
+You only need Minecraft Java Edition. The server is already online.
+
+👉 **[Installation guide for Windows, macOS and Linux](docs/INSTALL.md)**
+
+You'll also need an access key, which the team shares privately. It keeps the server from being used by
+bots.
 
 ## How it works
+
 ```
-Minecraft + IOL Craft mod ──HTTP + access key──▶ backend (Render or local) ──▶ IOL MCP (simulator)
-   (vanilla menus, no chat)                         Python / FastAPI          └▶ Gemini (offer reasons)
+Minecraft + IOL Craft mod  ──▶  our backend (Python, on Render)  ──▶  IOL's MCP (simulator)
+                                                                  └─▶  Gemini (villager reasons)
 ```
-- **Mod** (`mod/`, Fabric, single jar): builds one Edificio IOL next to the bell of each world-generated
-  village, the Terminal (lodestone) menus, villager offer screens, Certificates, the Bóveda lever and the
-  Latverians monument at spawn.
-- **Backend** (`backend/`): fetches quotes from the MCP, decides every price server-side, validates each
-  order with IOL and (in simulator mode) places it. Gemini only writes the one-line reason of each offer.
 
-## Try it
-- **Play (Windows, macOS, Linux):** [`docs/INSTALL.md`](docs/INSTALL.md). Uses the deployed backend
-  (`https://iolcraft-backend.onrender.com`, the mod's default); you only need Minecraft, the mod from
-  [`release/`](release/) and the access key the team gives you privately.
-- **Run the backend yourself:** [`docs/LOCAL_BACKEND.md`](docs/LOCAL_BACKEND.md) (uv, `.env`, IOL login,
-  mock mode, `backend_url=http://localhost:8000`).
+- **The mod** (`mod/`) builds the buildings, the menus, the villager offers and the certificates. It's a
+  single Fabric jar for Minecraft 26.4.
+- **The backend** (`backend/`) talks to IOL through its official MCP. It gets prices, checks every order
+  with IOL and places it in the simulator.
+- **The AI never decides prices or amounts.** The backend calculates them from IOL's quotes and keeps
+  every villager offer close to the market price. Gemini only writes the one-line reason you read on
+  each offer.
 
-## Deploy on Render (so judges can play on their own laptops)
-The backend runs as a free Render web service; each judge only installs the mod.
-1. **Stop the backend on the Mac first.** IOL rotates the refresh token on every refresh, so two
-   backends sharing one login would log each other out.
-2. Render dashboard → **New → Blueprint** → pick this repo (it reads `render.yaml`).
-3. Paste the secrets from `backend/.env` when asked: `GEMINI_API_KEY`, `IOL_MCP_CLIENT_ID`,
-   `IOL_MCP_ACCESS_TOKEN`, `IOL_MCP_REFRESH_TOKEN`, `IOLCRAFT_ACCESS_KEY`.
-4. Create a Render API key (Account settings → API keys) and set it as `RENDER_API_KEY`.
-   After the first deploy, copy the service id (`srv-...`, in the service URL) into `RENDER_SERVICE_ID`
-   and redeploy. With both set, every rotated IOL token is saved back to the service's env vars and
-   read again on boot, so the login survives the free tier's sleep/restart.
-5. Check `https://<service>.onrender.com/ping` returns `{"ok":true}`.
-6. Each judge's `config/iolcraft.properties` (in the `.minecraft` folder):
+## Safety limits
+
+- Orders only go to the **simulator**, and the account is checked before each one.
+- There's a maximum per order and per player per day, plus a global daily limit.
+- Every purchase needs a confirmation click in a menu.
+- The IOL login lives only on the server. It's never in the game or in this repo.
+- The server requires the access key and limits how many requests each player can send.
+
+## Good to know
+
+- The free server goes to sleep when nobody uses it. The first action after that can take about 50 seconds.
+- **In creative mode, left-clicking breaks blocks instantly.** Use **right-click** on the Terminal. If you
+  break it, the spawn building puts it back within 10 seconds, or you can type `/give @s minecraft:lodestone`
+  and place it yourself.
+- The Bonar 2030 bond (AL30) asks for a sworn declaration (DDJJ) in IOL before it can be bought, so
+  buying it from the game shows a message instead. Shares and CEDEARs work normally.
+
+## Run your own server
+
+To run the backend on your own computer, see **[Running the backend locally](docs/LOCAL_BACKEND.md)**.
+
+<details>
+<summary>Deploying your own copy on Render</summary>
+
+The backend runs as a free Render web service, and players only install the mod.
+
+1. **Only one server can use an IOL login at a time.** IOL changes the login token every time it renews
+   it, so two servers sharing one login log each other out. Stop any local backend first.
+2. In Render, choose **New → Blueprint** and pick this repo. It reads `render.yaml`.
+3. When asked, paste these values from your `backend/.env`: `GEMINI_API_KEY`, `IOL_MCP_CLIENT_ID`,
+   `IOL_MCP_ACCESS_TOKEN`, `IOL_MCP_REFRESH_TOKEN` and `IOLCRAFT_ACCESS_KEY`.
+4. Create a Render API key (Account settings → API keys) and set it as `RENDER_API_KEY`. After the first
+   deploy, copy the service id (`srv-...`, it's in the service URL) into `RENDER_SERVICE_ID` and deploy
+   again. With both set, the server saves each renewed IOL token, so the login survives restarts.
+5. Open `https://<your-service>.onrender.com/ping`. It should show `{"ok":true}`.
+6. Players point the mod at it in `config/iolcraft.properties`:
    ```
-   backend_url=https://<service>.onrender.com
-   access_key=<IOLCRAFT_ACCESS_KEY>
+   backend_url=https://<your-service>.onrender.com
+   access_key=<your IOLCRAFT_ACCESS_KEY>
    ```
-   Share the access key privately (not in the repo).
 
-On Render the orders mode is fixed by `ORDERS_MODE` (simulator); the vault lever cannot change it.
-The free instance sleeps after ~15 min idle: the first request after that takes ~50 s.
+All settings and their defaults (emerald value, limits, fake prices for testing, Gemini budget) are listed
+in [`.env.example`](.env.example).
+</details>
 
-## Demo script
-1. New world: the **Latverians monument** is near spawn. Walk into a village and wait ~10 s for the Edificio IOL.
-2. **Terminal** (lodestone): CEDEARs/acciones/bonos → **GGAL** → buy ×1 → confirm → Certificate in inventory,
-   emeralds deducted (order number from the simulator).
-3. **Herrero** (armorer): sign "Vendo YPF a N esmeraldas" → right-click → offer vs Terminal price, reason,
-   expiry → accept → limit order + Certificate.
-4. **Clérigo**: its sign gives portfolio advice; **nitwit** shouts yesterday's hype (what not to do).
-5. **Bóveda** (trapdoor behind the Terminal): lever = orders mode, lamps on = SIMULADOR, off = DEMO (world owner only).
+## What's in this repo
 
-## Safety
-- **Simulator only.** Before every order the backend checks the account still looks like the simulator
-  (exactly the 10,000 USD seed, only demo instruments); otherwise nothing is sent.
-- Every price, total and cap is computed server-side from IOL quotes: per-order (`MAX_ORDER_ARS`) and
-  per-player-per-day (`MAX_DAILY_ARS`) caps; offers within `OFFER_MAX_PCT` of market. Every order needs a menu confirmation.
-- IOL credentials only live in `backend/.env`, never in the game or git.
-- Backend binds to localhost, requires `IOLCRAFT_ACCESS_KEY`, rate-limits requests; the orders mode can only be
-  changed from the backend's own machine.
-- Gemini budget (`GEMINI_MAX_PER_MIN` / `GEMINI_MAX_PER_DAY`) under the free tier; over budget → template reasons.
-
-## Configuration
-All knobs with defaults are in [`.env.example`](.env.example): emerald rate, offer price limit, caps per order and
-per day, orders mode, price source (IOL or mock), Gemini model and budget.
-
-## Decisions we made
-- **Minecraft 26.4 + Fabric Loader, single jar, no Fabric API** instead of 1.21.1: judges install by copying two folders.
-- **Gemini instead of the Claude API**: that is the key the team had; the agent backend is model-agnostic.
-- **Buildings are placed by code next to village bells** (only world-generated villages, only on natural ground)
-  instead of a worldgen jigsaw structure: faster to build and safe for existing worlds.
-- **Offers are shown on the villager's name tag**, the vanilla "sign over the head".
-- **Limit orders use IOL's default expiry**; in-game offers expire after 10 minutes.
-- Market buys are sent by amount (IOL requires it); villagers only offer to buy assets you already hold.
-
-## Pending
-- Pending-order tracking with automatic delivery/refund when a limit order fills or expires.
-- Stop loss / take profit from the Terminal; FCI and the farmer villager; progression levels.
-- Bóveda as portfolio/pending-orders view and recovery of lost Certificates; Certificate drop protection.
-- Live quote board (Pizarra) on the facade.
-
-## Repo layout
-| Path | What |
+| Folder | What's inside |
 |---|---|
-| `release/` | **What you install:** the compiled mod and the Fabric launcher profile |
-| `mod/` | Fabric mod source (Java, Minecraft 26.4); `mod/build.sh` builds and copies the jar to `release/mods/` |
-| `backend/` | Python backend: IOL MCP client, market/orders, villager agents |
-| `docs/` | Spec and the hackathon opening slides |
+| [`release/`](release/) | **What players install:** the mod and the Fabric profile |
+| [`mod/`](mod/) | The mod's source code (Java). `mod/build.sh` builds it |
+| [`backend/`](backend/) | The server: IOL connection, orders, villager offers |
+| [`docs/`](docs/) | Install guides, the original idea (in Spanish) and the trailer |
+| [`trailer/`](trailer/) | How the trailer was made: scenes, voice-over and music generated in code |
+
+## A few choices we made
+
+- **Minecraft 26.4 with a single jar and no extra libraries**, so installing is just copying two folders.
+- **Buildings are placed by the mod** next to village bells and near spawn, instead of being part of world
+  generation. It was faster to build and safe for existing worlds.
+- **Everything happens in Minecraft's own menus and trade windows**, with no chat commands, so it feels
+  like part of the game.
+- **Gemini** writes the villagers' reasons because that's the AI key the team had. The backend could use
+  any model.
 
 ## Team
 
 <p align="center"><img src="docs/img/latverians-logo.jpg" width="480" alt="Latverians"></p>
-: Latverians
+
+**Latverians**
 - Julian Stiefkens ([@juop12](https://github.com/juop12))
 - [@fransetti](https://github.com/fransetti)
 - [@Fjmoya-uba](https://github.com/Fjmoya-uba)

@@ -1,7 +1,11 @@
-# IOL Craft trailer: source
+# How the trailer was made
 
-Source of the 58 s trailer. The finished video is at [`../docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4`](../docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4).
-The script and production notes (in Spanish) are in [`out/GUION_FINAL_Y_NOTAS.md`](out/GUION_FINAL_Y_NOTAS.md).
+This folder has everything used to make the 58-second trailer. You can
+[watch the finished video here](../docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4). The script and
+production notes (in Spanish) are in [`out/GUION_FINAL_Y_NOTAS.md`](out/GUION_FINAL_Y_NOTAS.md).
+
+The trailer is an animated web page that gets recorded into a video. The voice is text-to-speech, and every
+sound and note of music is generated in code, so there's no third-party music.
 
 | File | What it is |
 |---|---|

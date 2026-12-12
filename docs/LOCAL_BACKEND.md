@@ -1,68 +1,85 @@
-# Run the IOL Craft backend locally
+# Running the backend locally
 
-By default the mod talks to the deployed backend on Render. Use this guide to run the backend on
-your own machine instead (development, or no internet access to Render). The Minecraft side is the
-same as in [`INSTALL.md`](INSTALL.md); only the `backend_url` changes.
+Normally the mod connects to our server on Render, and you don't need this guide. Use it if you want to run
+the server on your own computer, for development or when Render isn't reachable. The Minecraft side is
+the same as in the [installation guide](INSTALL.md). Only one line of the config changes.
 
-## 1. Install uv (Python manager)
+## 1. Install uv
+
+uv installs Python and the server's dependencies for you.
+
 - **macOS / Linux:** `curl -LsSf https://astral.sh/uv/install.sh | sh`
 - **Windows (PowerShell):** `irm https://astral.sh/uv/install.ps1 | iex`
 
-Reopen the terminal afterwards.
+Close the terminal and open a new one afterwards.
 
-## 2. Get the code and dependencies
+## 2. Download the code
+
 ```bash
 git clone https://github.com/juop12/iolcraft
 cd iolcraft/backend
-uv sync                        # creates backend/.venv with Python and all dependencies
-cp ../.env.example .env        # Windows: copy ..\.env.example .env
+uv sync                        # installs Python and everything the server needs
+cp ../.env.example .env        # on Windows: copy ..\.env.example .env
 ```
 
-## 3. Fill `backend/.env`
-Never commit this file or paste its values anywhere public. The main settings:
+## 3. Fill in `backend/.env`
 
-| Name | What to put |
+This file holds your secrets. **Never commit it or paste its contents anywhere public.**
+
+The settings that matter most:
+
+| Setting | What to put |
 |---|---|
-| `GEMINI_API_KEY` | your Gemini API key (optional: without it villagers use template reasons) |
-| `IOLCRAFT_ACCESS_KEY` | a random secret: `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"` |
-| `ORDERS_MODE` | `simulator` (orders go to the IOL simulator) or `off` (validated only, never sent) |
-| `PRICE_SOURCE` | `iol` (real IOL MCP) or `mock` (fake prices, no IOL calls at all) |
+| `IOLCRAFT_ACCESS_KEY` | Any long random password. You can generate one with `uv run python -c "import secrets; print(secrets.token_urlsafe(32))"` |
+| `PRICE_SOURCE` | `iol` to use real IOL prices, or `mock` for fake prices with no IOL connection at all |
+| `ORDERS_MODE` | `simulator` to send orders to IOL's simulator, or `off` to only check them without sending |
+| `GEMINI_API_KEY` | Optional. Without it, villagers use ready-made reasons instead of AI ones |
 
-All other knobs (caps, emerald rate, Gemini budget) are documented with defaults in `.env.example`.
+Every other setting (limits, emerald value, AI budget) is explained in `.env.example`.
 
-## 4. Log in to IOL (only for `PRICE_SOURCE=iol`)
+## 4. Log in to IOL
+
+Skip this step if you chose `PRICE_SOURCE=mock`: the game works fine with fake prices.
+
 ```bash
 uv run python iol_login.py
 ```
-It opens the browser: log in with the **hackathon simulator** IOL account and authorize. It writes
-`IOL_MCP_CLIENT_ID`, `IOL_MCP_ACCESS_TOKEN` and `IOL_MCP_REFRESH_TOKEN` into `backend/.env`.
 
-> **Important**
-> - **Close `.env` in your editor before logging in.** If the editor still has the old file open and
->   you save it later, it overwrites the new tokens and the login stops working.
-> - **One machine per login.** IOL rotates the refresh token on every renewal, so a local backend and
->   the Render backend using the same login log each other out. While you run locally, set Render's
->   `PRICE_SOURCE=mock` (or stop it); to move the login back to Render, copy the three `IOL_MCP_*`
->   values into Render → Environment.
+Your browser opens. Log in with the **hackathon simulator** account and accept. The script saves the login
+into `backend/.env` by itself.
 
-No IOL access? Skip this step and set `PRICE_SOURCE=mock`: the whole game works with fake prices.
+Two things to watch out for:
 
-## 5. Run it
+- **Close `.env` in your editor before you log in.** If the editor still has the old version open and you
+  save it later, it overwrites the new login and the server stops connecting.
+- **Only one server per login.** IOL changes the login token every time it renews it, so if your local
+  server and the Render one share a login, they keep logging each other out. While you run locally, set
+  Render to `PRICE_SOURCE=mock` or stop it.
+
+## 5. Start the server
+
 ```bash
 uv run uvicorn app:app --host 127.0.0.1 --port 8000
 ```
-Keep this window open while you play. Check <http://127.0.0.1:8000/ping> shows `{"ok":true}`.
 
-## 6. Point the mod at it
-In the Minecraft folder, edit `config/iolcraft.properties`:
+Leave this window open while you play. To check it's working, open <http://127.0.0.1:8000/ping>. It should
+show `{"ok":true}`.
+
+## 6. Point the game at it
+
+In your Minecraft folder, edit `config/iolcraft.properties`:
+
 ```
 backend_url=http://localhost:8000
-access_key=<the same value as IOLCRAFT_ACCESS_KEY in backend/.env>
+access_key=the same value as IOLCRAFT_ACCESS_KEY in backend/.env
 ```
-Restart the game. Logs: the backend window and `<minecraft folder>/logs/latest.log`.
 
-## Notes
-- The backend only listens on `127.0.0.1`: other machines can't reach it.
-- The in-game vault lever (DEMO/SIMULADOR) only works against a local backend; on Render the mode is
-  fixed by `ORDERS_MODE`.
-- To deploy your own copy on Render, see "Deploy on Render" in the root [`README.md`](../README.md).
+Restart the game. If something fails, the errors show up in the server window and in
+`logs/latest.log` inside your Minecraft folder.
+
+## Good to know
+
+- The server only listens on your own computer (`127.0.0.1`), so nobody else on the network can use it.
+- The lever in the Bóveda switches between "only check orders" and "send to the simulator". It only works
+  with a local server. On Render, the mode is fixed by `ORDERS_MODE`.
+- To put your own copy online, see "Deploying your own copy on Render" in the [README](../README.md).
