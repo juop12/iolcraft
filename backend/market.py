@@ -1,3 +1,4 @@
+import asyncio
 """Demo instruments, quotes (server-side, trusted) and the order gate."""
 import datetime as dt
 import json
@@ -66,6 +67,9 @@ async def portfolio() -> dict:
 
 # ---- Daily cap per player (MAX_DAILY_ARS) ---------------------------------------------------------
 DAILY_FILE = iol.ENV_FILE.with_name(".daily_spend.json")
+
+
+_CAP_LOCK = asyncio.Lock()
 
 
 def _daily_load() -> dict:
@@ -157,13 +161,32 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
     if total > max_ars:
         return {"ok": False, "reply": f"Supera el tope por operación ({max_ars:,.0f} pesos).", "emeralds_delta": 0,
                 "certificate": None}
-    max_day = float(iol._env("MAX_DAILY_ARS") or 500000)
-    used = daily_used(player)
-    if used + total > max_day:
-        return {"ok": False, "reply": f"Supera tu tope diario ({max_day:,.0f} pesos; ya usaste {used:,.0f}). "
-                                      "Volvé mañana.", "emeralds_delta": 0, "certificate": None}
-    if price_source() == "mock":
+    if price_source() == "mock" and side == "sell":
+        return {"ok": False, "reply": "En modo prueba solo se puede comprar.", "emeralds_delta": 0, "certificate": None}
+    # Reserve the amount atomically (per player AND global cap), released if the order fails.
+    async with _CAP_LOCK:
+        max_day = float(iol._env("MAX_DAILY_ARS") or 500000)
+        max_all = float(iol._env("MAX_GLOBAL_DAILY_ARS") or 2000000)
+        used, used_all = daily_used(player), daily_used("*")
+        if used + total > max_day or used_all + total > max_all:
+            return {"ok": False, "reply": f"Supera el tope diario ({max_day:,.0f} pesos por jugador). Volvé mañana.",
+                    "emeralds_delta": 0, "certificate": None}
         _daily_add(player, total)
+        _daily_add("*", total)
+    ok = False
+    try:
+        out = await _place_inner(player, symbol, side, lots, order_type, price, total, q)
+        ok = bool(out.get("ok"))
+        return out
+    finally:
+        if not ok:
+            async with _CAP_LOCK:
+                _daily_add(player, -total)
+                _daily_add("*", -total)
+
+
+async def _place_inner(player, symbol, side, lots, order_type, price, total, q):
+    if price_source() == "mock":
         return _result(player, symbol, side, lots, order_type, price, total, q, "MOCK", "prueba (precios falsos)")
     args = {"asset": symbol, "market": q["market"], "side": side, "type": order_type, "settlement_term": "t1",
             "rationale": rationale[:200] or "unspecified"}
@@ -194,7 +217,6 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
         number = str(placed.get("order_id") or placed.get("order_number") or placed.get("id") or "?")
         status = str(placed.get("status") or "enviada")
 
-    _daily_add(player, total)
     return _result(player, symbol, side, lots, order_type, price, total, q, number, status)
 
 
