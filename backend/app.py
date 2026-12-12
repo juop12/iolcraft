@@ -84,7 +84,7 @@ async def health():
         bal = await iol.call("get_balance")
         usd = bal["arg_usd"]["totals"]["t0"] if isinstance(bal, dict) else None
         return {"ok": True, "iol_connected": True,
-                "orders_mode": iol._env("ORDERS_MODE").lower() or "off", "arg_usd_t0": usd}
+                "orders_mode": market.orders_mode(), "arg_usd_t0": usd}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "iol_connected": False, "error": str(e)[:300]}
 
@@ -136,3 +136,21 @@ async def offer_accept(body: AcceptIn):
         out = _fail(e)
     log.info("accept result: %s", out)
     return out
+
+
+class ModeIn(BaseModel):
+    player: str = Field(max_length=32)
+    mode: str = Field(pattern="^(off|simulator)$")
+
+
+@app.get("/mode", dependencies=[Depends(guard)])
+async def get_mode():
+    return {"mode": market.orders_mode()}
+
+
+@app.post("/mode", dependencies=[Depends(guard)])
+async def set_mode(body: ModeIn):
+    # The mod only lets world operators reach this (vault lever).
+    mode = market.set_orders_mode(body.mode)
+    log.warning("orders mode set to %s by %s (vault lever)", mode, body.player)
+    return {"ok": True, "mode": mode}

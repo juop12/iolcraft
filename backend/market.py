@@ -109,7 +109,7 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
         msg = "; ".join(m.get("message", "") for m in msgs if isinstance(m, dict)) if msgs else str(raw)[:160]
         return {"ok": False, "reply": f"IOL no validó la orden: {msg}", "emeralds_delta": 0, "certificate": None}
 
-    mode = iol._env("ORDERS_MODE").lower() or "off"
+    mode = orders_mode()
     number, status = "DEMO", ("orden límite pendiente (demo)" if order_type == "limit" else "demo (no enviada)")
     if mode == "simulator" and v.get("validation_id"):
         trip = await real_account_tripwire()
@@ -131,6 +131,29 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
         "price_ars": round(price, 2), "order_number": number, "status": status}
     return {"ok": True, "reply": f"{verb} {lots} {q['name']} {kind}{suffix}.",
             "emeralds_delta": -em if side == "buy" else em, "certificate": cert}
+
+
+# ---- Orders mode (DEMO "off" vs "simulator") -------------------------------------------------
+# Default comes from ORDERS_MODE in .env; the in-game vault lever (operators only) overrides it at
+# runtime through POST /mode, stored in .orders_mode (gitignored). The tripwire applies in any mode.
+MODE_FILE = iol.ENV_FILE.with_name(".orders_mode")
+
+
+def orders_mode() -> str:
+    try:
+        m = MODE_FILE.read_text().strip()
+        if m in ("off", "simulator"):
+            return m
+    except OSError:
+        pass
+    return iol._env("ORDERS_MODE").lower() or "off"
+
+
+def set_orders_mode(mode: str) -> str:
+    if mode not in ("off", "simulator"):
+        raise ValueError("mode must be off or simulator")
+    MODE_FILE.write_text(mode)
+    return mode
 
 
 # ---- Real-account tripwire ------------------------------------------------------------------

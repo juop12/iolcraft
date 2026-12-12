@@ -22,3 +22,4 @@ venv/
 *.iml
 .DS_Store
 backend/.gemini_usage.json
+backend/.orders_mode
