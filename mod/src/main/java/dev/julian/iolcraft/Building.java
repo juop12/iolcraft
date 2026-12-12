@@ -14,7 +14,9 @@ import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.LanternBlock;
 import net.minecraft.world.level.block.RotatedPillarBlock;
 import net.minecraft.world.level.block.SlabBlock;
@@ -27,6 +29,7 @@ import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignText;
 import net.minecraft.world.level.block.entity.SignTextSlot;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.SlabType;
@@ -65,6 +68,7 @@ public final class Building {
 		b.walls();
 		b.roof();
 		b.porch();
+		b.vault();
 		b.interior();
 		b.villagers();
 	}
@@ -291,6 +295,57 @@ public final class Building {
 		}
 		put(3, 0, 8, Blocks.LECTERN.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, front));
 		put(-3, 0, 8, Blocks.POTTED_BLUE_ORCHID);
+	}
+
+	/**
+	 * Bóveda IOL: a secret deepslate-and-gold vault under the hall, reached by a trapdoor in the floor
+	 * behind the Terminal (under the Pizarra). Its lever on gilded blackstone switches the orders mode
+	 * (see {@link Vault}); vanilla redstone lights the lamps around it.
+	 */
+	private void vault() {
+		// shell: walls lx +-4, lz 2..10, floor ly -7, ceiling ly -2 (right under the hall floor)
+		for (int lx = -4; lx <= 4; lx++) {
+			for (int lz = 2; lz <= 10; lz++) {
+				for (int ly = -7; ly <= -2; ly++) {
+					boolean shell = Math.abs(lx) == 4 || lz == 2 || lz == 10 || ly == -7 || ly == -2;
+					boolean corner = Math.abs(lx) == 4 && (lz == 2 || lz == 10);
+					Block b = !shell ? Blocks.AIR
+							: corner ? Blocks.GOLD_BLOCK
+							: ly == -7 ? (Math.floorMod(lx + lz, 2) == 0 ? Blocks.POLISHED_DEEPSLATE : Blocks.DEEPSLATE_TILES)
+							: ly == -2 ? Blocks.DEEPSLATE_TILES
+							: (ly == -3 || ly == -6) ? Blocks.POLISHED_DEEPSLATE : Blocks.DEEPSLATE_BRICKS;
+					put(lx, ly, lz, b);
+				}
+			}
+		}
+		put(0, -7, 6, Blocks.GOLD_BLOCK);
+		// emerald reserves along the side walls, behind iron bars
+		for (int side : new int[] {-1, 1}) {
+			for (int lz = 4; lz <= 8; lz += 2) {
+				put(side * 4, -5, lz, Blocks.EMERALD_BLOCK);
+				put(side * 4, -4, lz, Blocks.EMERALD_BLOCK);
+				put(side * 3, -5, lz, Blocks.IRON_BARS);
+				put(side * 3, -4, lz, Blocks.IRON_BARS);
+			}
+		}
+		put(0, -3, 6, Blocks.SOUL_LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true));
+		// secret entrance: trapdoor in the floor + ladder down the back wall
+		put(0, -1, 9, Blocks.SPRUCE_TRAPDOOR.defaultBlockState()
+				.setValue(HorizontalDirectionalBlock.FACING, front).setValue(TrapDoorBlock.HALF, Half.TOP));
+		for (int ly = -6; ly <= -2; ly++) {
+			put(0, ly, 9, Blocks.LADDER.defaultBlockState().setValue(LadderBlock.FACING, front));
+		}
+		// the lever, on gilded blackstone in the front wall, with lamps around it
+		put(0, -5, 2, Blocks.GILDED_BLACKSTONE);
+		put(-1, -5, 2, Blocks.REDSTONE_LAMP);
+		put(1, -5, 2, Blocks.REDSTONE_LAMP);
+		put(0, -4, 2, Blocks.REDSTONE_LAMP);
+		put(0, -5, 3, Blocks.LEVER.defaultBlockState()
+				.setValue(FaceAttachedHorizontalDirectionalBlock.FACE, AttachFace.WALL)
+				.setValue(FaceAttachedHorizontalDirectionalBlock.FACING, back));
+		wallSign(-2, -5, 3, back, "Bóveda IOL", "Lámparas ON:", "órdenes al", "SIMULADOR IOL");
+		wallSign(2, -5, 3, back, "Lámparas OFF:", "modo DEMO", "(solo validar)", "Solo operadores");
+		Vault.sync(level, at(0, -5, 3));
 	}
 
 	private void villagers() {
