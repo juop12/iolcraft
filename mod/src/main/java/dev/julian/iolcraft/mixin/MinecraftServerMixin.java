@@ -1,6 +1,7 @@
 package dev.julian.iolcraft.mixin;
 
 import dev.julian.iolcraft.Halls;
+import dev.julian.iolcraft.Monument;
 import dev.julian.iolcraft.Offers;
 import java.util.function.BooleanSupplier;
 import net.minecraft.server.MinecraftServer;
@@ -16,5 +17,6 @@ public class MinecraftServerMixin {
 	private void iolcraft$tick(BooleanSupplier hasTime, CallbackInfo ci) {
 		Offers.tick((MinecraftServer) (Object) this);
 		Halls.tick((MinecraftServer) (Object) this);
+		Monument.tick((MinecraftServer) (Object) this);
 	}
 }

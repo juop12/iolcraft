@@ -33,6 +33,9 @@ public final class Certificates {
 		CompoundTag extra = new CompoundTag();
 		extra.putString("name", str(cert, "name", symbol));
 		extra.putString("price", money(cert, "price_ars"));
+		if (cert.has("price_ars") && !cert.get("price_ars").isJsonNull()) {
+			extra.putDouble("purchase_price_ars", cert.get("price_ars").getAsDouble());
+		}
 		extra.putString("order", str(cert, "order_number", "?"));
 		extra.putString("status", str(cert, "status", "?"));
 		giveOrDrop(player, make(symbol, type, quantity, extra));
@@ -45,7 +48,13 @@ public final class Certificates {
 		List<Component> lore = new ArrayList<>();
 		lore.add(gray(extra.getStringOr("name", symbol) + " · " + typeLabel(type)));
 		lore.add(gray("Cantidad: " + quantity));
-		lore.add(gray("Precio: $" + extra.getStringOr("price", "?")));
+		lore.add(gray("Precio de compra: $" + extra.getStringOr("price", "?")));
+		double unit = extra.getDoubleOr("purchase_price_ars", 0);
+		if (unit > 0) {
+			double total = unit * quantity;
+			lore.add(gray(String.format(Locale.forLanguageTag("es-AR"), "Valor: $%,.0f (%d esmeraldas)", total, Math.round(total / 1000.0))));
+		}
+		lore.add(Component.literal("Borde: " + borderLabel(type)).withStyle(typeColor(type)));
 		lore.add(gray("Orden IOL n° " + extra.getStringOr("order", "?")));
 		lore.add(gray("Estado: " + extra.getStringOr("status", "?")));
 		lore.add(gray("Simulador IOL (HackaIOL)"));
@@ -174,6 +183,15 @@ public final class Certificates {
 		if (t.contains("fci") || t.contains("fondo")) return "FCI";
 		if (t.contains("acc")) return "Acción";
 		return type.isEmpty() ? "Activo" : type;
+	}
+
+	public static String borderLabel(String type) {
+		return switch (typeLabel(type)) {
+			case "CEDEAR" -> "dorado (CEDEAR)";
+			case "Bono" -> "celeste (bono/letra)";
+			case "FCI" -> "verde (FCI)";
+			default -> "blanco (acción)";
+		};
 	}
 
 	public static ChatFormatting typeColor(String type) {
