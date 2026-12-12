@@ -1,0 +1,130 @@
+"""Demo instruments, quotes (server-side, trusted) and the order gate."""
+import datetime as dt
+import math
+import time
+
+import iol
+
+ARS_PER_EMERALD = 1000
+CACHE_S = 120
+
+INSTRUMENTS = [
+    {"symbol": "AAPL", "name": "Apple", "instrument_type": "cedear", "market": "BCBA"},
+    {"symbol": "MSFT", "name": "Microsoft", "instrument_type": "cedear", "market": "BCBA"},
+    {"symbol": "TSLA", "name": "Tesla", "instrument_type": "cedear", "market": "BCBA"},
+    {"symbol": "GGAL", "name": "Grupo Galicia", "instrument_type": "accion", "market": "BCBA"},
+    {"symbol": "YPFD", "name": "YPF", "instrument_type": "accion", "market": "BCBA"},
+    {"symbol": "AL30", "name": "Bonar 2030", "instrument_type": "bono", "market": "BCBA"},
+]
+BY_SYMBOL = {i["symbol"]: i for i in INSTRUMENTS}
+
+_cache: dict[str, tuple[float, dict]] = {}
+
+
+def emeralds(ars: float) -> int:
+    return max(1, math.ceil(ars / ARS_PER_EMERALD))
+
+
+def _num(x):
+    if isinstance(x, dict):
+        x = x.get("value")
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def _range_52w(hist) -> tuple[float | None, float | None]:
+    """Find max/min in whatever list of daily rows get_price_history returns."""
+    rows = hist
+    if isinstance(hist, dict):
+        rows = next((v for v in hist.values() if isinstance(v, list)), [])
+    highs, lows = [], []
+    for r in rows if isinstance(rows, list) else []:
+        if not isinstance(r, dict):
+            continue
+        hi = next((_num(r[k]) for k in ("maximum", "max", "high", "maximo") if k in r), None)
+        lo = next((_num(r[k]) for k in ("minimum", "min", "low", "minimo") if k in r), None)
+        close = next((_num(r[k]) for k in ("close", "closing_price", "last_price", "lot_price", "price") if k in r), None)
+        if hi or close:
+            highs.append(hi or close)
+        if lo or close:
+            lows.append(lo or close)
+    return (max(highs) if highs else None, min(lows) if lows else None)
+
+
+async def quote(symbol: str) -> dict:
+    """Trusted market data for one demo instrument (cached CACHE_S seconds)."""
+    inst = BY_SYMBOL[symbol]
+    hit = _cache.get(symbol)
+    if hit and time.time() - hit[0] < CACHE_S:
+        return hit[1]
+    q = await iol.call("get_asset_quote", {"symbol": symbol, "market": inst["market"], "term": "t1"})
+    trade = q.get("trade", {}) if isinstance(q, dict) else {}
+    price = _num(trade.get("lot_price"))
+    units = int(_num(trade.get("units_per_lot")) or 1)
+    hi = lo = None
+    try:
+        today = dt.date.today()
+        hist = await iol.call("get_price_history", {"symbol": symbol, "market": inst["market"],
+                                                    "from_date": str(today - dt.timedelta(days=365)),
+                                                    "to_date": str(today)})
+        hi, lo = _range_52w(hist)
+    except Exception:  # noqa: BLE001 - 52w range is nice-to-have
+        pass
+    data = {**inst, "price_ars": price, "units_per_lot": units,
+            "price_emeralds": emeralds(price) if price else None,
+            "day_change_pct": _num(trade.get("variation")), "high_52w": hi, "low_52w": lo}
+    _cache[symbol] = (time.time(), data)
+    return data
+
+
+async def place(player: str, symbol: str, side: str, lots: int, order_type: str, limit_price: float | None,
+                rationale: str) -> dict:
+    """Validate with IOL and (only if ORDERS_MODE=simulator) place. All amounts server-side."""
+    if symbol not in BY_SYMBOL or side not in ("buy", "sell") or not 1 <= lots <= 50:
+        return {"ok": False, "reply": "Operación inválida.", "emeralds_delta": 0, "certificate": None}
+    q = await quote(symbol)
+    price = limit_price if order_type == "limit" else q["price_ars"]
+    if not price:
+        return {"ok": False, "reply": "No hay precio para ese activo ahora.", "emeralds_delta": 0, "certificate": None}
+    total = price * lots
+    max_ars = float(iol._env("MAX_ORDER_ARS") or 100000)
+    if total > max_ars:
+        return {"ok": False, "reply": f"Supera el tope por operación ({max_ars:,.0f} pesos).", "emeralds_delta": 0,
+                "certificate": None}
+    args = {"asset": symbol, "market": q["market"], "side": side, "type": order_type, "settlement_term": "t1",
+            "rationale": rationale[:200] or "unspecified"}
+    if order_type == "market" and side == "buy":
+        args["amount"] = round(total, 2)          # IOL: market buys go by amount (pesos)
+    else:
+        args["quantity"] = lots * q["units_per_lot"]
+    if order_type == "limit":
+        args["limit_price"] = round(price, 2)
+    raw = await iol.call("validate_order", args)
+    v = raw.get("result", raw) if isinstance(raw, dict) else {}
+    if not (isinstance(v, dict) and (v.get("validation_id") or v.get("status") in ("valid", "ok", "approved")
+                                     or v.get("valid") is True)):
+        msgs = v.get("messages") if isinstance(v, dict) else None
+        msg = "; ".join(m.get("message", "") for m in msgs if isinstance(m, dict)) if msgs else str(raw)[:160]
+        return {"ok": False, "reply": f"IOL no validó la orden: {msg}", "emeralds_delta": 0, "certificate": None}
+
+    mode = iol._env("ORDERS_MODE").lower() or "off"
+    number, status = "DEMO", ("orden límite pendiente (demo)" if order_type == "limit" else "demo (no enviada)")
+    if mode == "simulator" and v.get("validation_id"):
+        placed = await iol.call("place_order", {**args, "validation_id": v["validation_id"]})
+        if not isinstance(placed, dict) or placed.get("is_error") or placed.get("error"):
+            return {"ok": False, "reply": f"IOL rechazó la orden: {str(placed)[:160]}", "emeralds_delta": 0,
+                    "certificate": None}
+        number = str(placed.get("order_id") or placed.get("order_number") or placed.get("id") or "?")
+        status = str(placed.get("status") or "enviada")
+
+    em = emeralds(total)
+    verb = "Compraste" if side == "buy" else "Vendiste"
+    kind = "a mercado" if order_type == "market" else f"con orden límite a {price:,.0f} pesos"
+    suffix = " (DEMO: validada por IOL, no enviada)" if number == "DEMO" else f" (orden n° {number})"
+    cert = None if side == "sell" else {
+        "symbol": symbol, "name": q["name"], "instrument_type": q["instrument_type"], "quantity": lots,
+        "price_ars": round(price, 2), "order_number": number, "status": status}
+    return {"ok": True, "reply": f"{verb} {lots} {q['name']} {kind}{suffix}.",
+            "emeralds_delta": -em if side == "buy" else em, "certificate": cert}

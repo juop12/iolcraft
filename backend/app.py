@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 import agents
 import iol
+import market
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("iolcraft")
@@ -57,17 +58,21 @@ async def guard(request: Request):
         raise HTTPException(status_code=429, detail="daily limit reached")
 
 
-class ChatIn(BaseModel):
-    player: str = Field(max_length=32)
-    villager_id: str = Field(max_length=64)
-    profession: str = Field(default="none", max_length=32)
-    message: str = Field(max_length=300)
-    emeralds_in_inventory: int = Field(default=0, ge=0, le=100000)
-
-
 class OrderIn(BaseModel):
     player: str = Field(max_length=32)
-    order_id: str = Field(max_length=32)
+    symbol: str = Field(max_length=12)
+    side: str = Field(pattern="^(buy|sell)$")
+    quantity: int = Field(ge=1, le=50)
+
+
+class AcceptIn(BaseModel):
+    player: str = Field(max_length=32)
+    villager_id: str = Field(max_length=64)
+
+
+def _fail(e: Exception) -> dict:
+    log.exception("request failed")
+    return {"ok": False, "reply": f"Error con IOL: {type(e).__name__}", "emeralds_delta": 0, "certificate": None}
 
 
 @app.get("/health", dependencies=[Depends(guard)])
@@ -81,34 +86,49 @@ async def health():
         return {"ok": False, "iol_connected": False, "error": str(e)[:300]}
 
 
-@app.post("/chat", dependencies=[Depends(guard)])
-async def chat(body: ChatIn):
-    if not _rate_ok(f"player:{body.player}", PER_PLAYER_PER_MIN):
-        raise HTTPException(status_code=429, detail="too many messages from this player")
-    log.info("chat %s -> %s: %s", body.player, body.profession, body.message)
-    try:
-        out = await agents.chat(body.player, body.villager_id, body.profession, body.message,
-                                body.emeralds_in_inventory)
-    except Exception as e:  # noqa: BLE001 - the game should always get a readable reply
-        log.exception("chat failed")
-        out = {"reply": f"Hmm... no puedo pensar ahora ({type(e).__name__}: {str(e)[:150]})", "pending_order": None}
-    log.info("reply: %s | pending=%s", out["reply"][:200], out["pending_order"])
-    return out
+@app.get("/instruments", dependencies=[Depends(guard)])
+async def instruments():
+    out = []
+    for inst in market.INSTRUMENTS:
+        try:
+            out.append(await market.quote(inst["symbol"]))
+        except Exception:  # noqa: BLE001 - show the instrument without price
+            log.exception("quote %s failed", inst["symbol"])
+            out.append({**inst, "price_ars": None, "price_emeralds": None, "day_change_pct": None,
+                        "high_52w": None, "low_52w": None})
+    return {"instruments": [{k: v for k, v in i.items() if k != "units_per_lot"} for i in out]}
 
 
-@app.post("/confirm", dependencies=[Depends(guard)])
-async def confirm(body: OrderIn):
-    log.info("confirm %s %s", body.player, body.order_id)
+@app.post("/terminal/order", dependencies=[Depends(guard)])
+async def terminal_order(body: OrderIn):
+    log.info("terminal %s %s %s x%s", body.player, body.side, body.symbol, body.quantity)
     try:
-        out = await agents.confirm(body.player, body.order_id)
+        out = await market.place(body.player, body.symbol.upper(), body.side, body.quantity, "market", None,
+                                 "Terminal IOL (Minecraft)")
     except Exception as e:  # noqa: BLE001
-        log.exception("confirm failed")
-        out = {"ok": False, "reply": f"Error al enviar la orden: {str(e)[:150]}", "certificate": None,
-               "emeralds_charged": 0}
-    log.info("confirm result: %s", out)
+        out = _fail(e)
+    log.info("terminal result: %s", out)
     return out
 
 
-@app.post("/cancel", dependencies=[Depends(guard)])
-async def cancel(body: OrderIn):
-    return agents.cancel(body.player, body.order_id)
+@app.get("/offer", dependencies=[Depends(guard)])
+async def offer(villager_id: str, profession: str = "none"):
+    if len(villager_id) > 64 or len(profession) > 32:
+        raise HTTPException(status_code=400, detail="bad params")
+    try:
+        return await agents.get_offer(villager_id, profession)
+    except Exception:  # noqa: BLE001
+        log.exception("offer failed")
+        return {"villager_id": villager_id, "kind": "advice", "sign": "Hmm... sin señal de IOL",
+                "reason": "No pude consultar el mercado. Probá en un rato.", "expires_in_s": 30}
+
+
+@app.post("/offer/accept", dependencies=[Depends(guard)])
+async def offer_accept(body: AcceptIn):
+    log.info("accept %s %s", body.player, body.villager_id)
+    try:
+        out = await agents.accept_offer(body.player, body.villager_id)
+    except Exception as e:  # noqa: BLE001
+        out = _fail(e)
+    log.info("accept result: %s", out)
+    return out

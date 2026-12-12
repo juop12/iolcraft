@@ -1,52 +1,56 @@
-# Mod ↔ backend HTTP contract (v1)
+# Mod ↔ backend HTTP contract (v2: Terminal + villager offers, no chat)
 
-Base URL: `http://localhost:8000` by default. The mod reads it from `config/iolcraft.properties` (`backend_url=`) in the Minecraft folder.
-JSON in, JSON out, UTF-8. Every call can take 5–30 s (agent + IOL MCP), so the mod calls the backend **asynchronously** and never blocks the server thread.
+Base URL from `config/iolcraft.properties` (`backend_url=`, default `http://localhost:8000`).
+Every request sends the header `X-IOLCraft-Key: <access_key from the same file>`. JSON, UTF-8.
+Calls can take 1–20 s, so the mod always calls asynchronously and never blocks the server thread.
+**1 emerald = 1,000 ARS.** The backend computes every price, total and emerald amount; the mod only displays and applies them.
 
-Economy: **1 emerald = 1,000 ARS** (backend constant `ARS_PER_EMERALD`; the mod just shows what the backend returns).
+## GET /instruments
+```json
+{ "instruments": [
+  { "symbol": "AAPL", "name": "Apple", "instrument_type": "cedear", "market": "BCBA",
+    "price_ars": 21350.0, "price_emeralds": 22, "day_change_pct": -0.8,
+    "high_52w": 24000.0, "low_52w": 15000.0 } ] }
+```
+`instrument_type` is one of `accion | cedear | bono | fci`. `price_emeralds` is the price of ONE unit rounded up (minimum 1). Any field except symbol, name and type may be null if IOL has no data.
 
-## POST /chat
-The player talks to a villager. The backend runs that profession's agent with IOL MCP tools.
+## POST /terminal/order  (market order)
 ```json
-{ "player": "Steve", "villager_id": "uuid-of-villager", "profession": "cartographer",
-  "message": "Quiero invertir 20 esmeraldas en Apple", "emeralds_in_inventory": 64 }
+{ "player": "Steve", "symbol": "AAPL", "side": "buy", "quantity": 1 }
 ```
-Response:
+→
 ```json
-{ "reply": "Un CEDEAR de Apple (AAPL) cuesta ...",
-  "pending_order": null }
+{ "ok": true, "reply": "Compraste 1 CEDEAR AAPL a mercado (DEMO: validada, no enviada).",
+  "emeralds_delta": -22,
+  "certificate": { "symbol": "AAPL", "name": "Apple", "instrument_type": "cedear", "quantity": 1,
+                   "price_ars": 21350.0, "order_number": "DEMO", "status": "demo (no enviada)" } }
 ```
-or, when the agent has a validated order ready for confirmation:
-```json
-{ "reply": "Te propongo comprar 3 CEDEAR AAPL ... ¿Confirmás?",
-  "pending_order": { "order_id": "abc123", "side": "buy", "symbol": "AAPL", "market": "BCBA",
-                     "instrument_type": "cedear", "quantity": 3, "price_ars": 6500.0,
-                     "total_ars": 19500.0, "emeralds": 20 } }
-```
-`profession` is the Minecraft id without namespace: `farmer, librarian, armorer|weaponsmith|toolsmith (=blacksmith), cartographer, cleric, nitwit, none`, or anything else.
+- `emeralds_delta`: negative = take from the player (buy); positive = give to the player (sell).
+- For `side: "sell"` the mod must first check that the player holds a Certificate of that symbol with quantity ≥ the amount sold, then remove it (or reduce it) on `ok`. `certificate` is null for sells.
+- `ok: false` → nothing changes; show `reply`.
+- The mod checks the player has enough emeralds **before** calling (price_emeralds × quantity from /instruments) and re-checks `-emeralds_delta` on the response.
 
-## POST /confirm
-The player accepted the pending order (the mod has already checked that the player has `emeralds` emeralds and takes them only if `ok`).
+## GET /offer?villager_id=<uuid>&profession=<armorer|cartographer|cleric|nitwit|...>
 ```json
-{ "player": "Steve", "order_id": "abc123" }
+{ "villager_id": "…", "kind": "offer", "side": "sell", "symbol": "YPFD", "name": "YPF",
+  "instrument_type": "accion", "quantity": 1,
+  "offer_price_ars": 30000.0, "market_price_ars": 31500.0,
+  "offer_emeralds": 30, "market_emeralds": 32,
+  "expires_in_s": 540, "reason": "YPF está cerca de su máximo de 52 semanas; ofrezco vender un poco más abajo.",
+  "sign": "Vendo YPF a 30 esmeraldas" }
 ```
-Response:
-```json
-{ "ok": true, "reply": "¡Listo! Orden enviada a IOL (n° 12345, estado: pendiente).",
-  "certificate": { "symbol": "AAPL", "instrument_type": "cedear", "quantity": 3,
-                   "price_ars": 6500.0, "order_number": "12345", "status": "pending" },
-  "emeralds_charged": 20 }
-```
-If `ok` is false: `certificate` is null, `emeralds_charged` is 0, and `reply` explains why.
+`side: "sell"` means the **villager sells to the player** (the player buys at the offer price, a limit buy order). `side: "buy"` means the villager buys from the player (the player sells, a limit sell order, and needs the Certificate).
+Clerics and nitwits return `"kind": "advice"` with only `villager_id`, `kind`, `sign` (≤ 40 chars) and `reason`. They have no menu action besides reading.
+The same offer comes back until it expires. Refresh it about every 20 s to update the countdown.
 
-## POST /cancel
+## POST /offer/accept
 ```json
-{ "player": "Steve", "order_id": "abc123" }
+{ "player": "Steve", "villager_id": "…" }
 ```
-→ `{ "ok": true, "reply": "Operación cancelada." }`
+→ same shape as `/terminal/order` (`ok`, `reply`, `emeralds_delta`, `certificate`). For a limit buy the certificate has `status: "orden límite pendiente (demo)"`.
 
 ## GET /health
-→ `{ "ok": true, "iol_connected": true, "simulator": true }`
+→ `{ "ok": true, "iol_connected": true, "orders_mode": "off" }`
 
-## Certificate item (mod side)
-A vanilla `minecraft:paper` with a custom name (`Certificado CEDEAR AAPL ×3`) and lore lines (type, quantity, purchase price, order number, status). The name color shows the instrument type: white = acción, gold = CEDEAR, aqua = bono/letra, green = FCI.
+## Certificate item (mod)
+A `minecraft:paper` with custom name `Certificado <TIPO> <SYMBOL> ×<qty>` and lore lines (type, quantity, price, order number, status), plus a custom-data tag holding `symbol` and `quantity` so sells can find it. Name colors: white = acción, gold = CEDEAR, aqua = bono, green = FCI.

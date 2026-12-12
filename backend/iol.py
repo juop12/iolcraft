@@ -1,6 +1,8 @@
 """Thin async client for the IOL MCP server (streamable HTTP + OAuth bearer token)."""
+import base64
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -37,10 +39,20 @@ def refresh_access_token() -> bool:
     return True
 
 
+def _expires_at(token: str) -> float:
+    try:
+        payload = token.split(".")[1]
+        return float(json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["exp"])
+    except Exception:  # noqa: BLE001 - unknown format: assume valid
+        return time.time() + 3600
+
+
 @asynccontextmanager
 async def session():
-    """Open an initialized MCP session to IOL."""
+    """Open an initialized MCP session to IOL (refreshes the token ~2 min before it expires)."""
     token = _env("IOL_MCP_ACCESS_TOKEN")
+    if token and _expires_at(token) - time.time() < 120 and refresh_access_token():
+        token = _env("IOL_MCP_ACCESS_TOKEN")
     if not token:
         raise RuntimeError("No IOL token: run `.venv/bin/python iol_login.py` first.")
     client = httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
@@ -71,6 +83,6 @@ async def call(name: str, args: dict | None = None) -> object:
             async with session() as s:
                 return result_to_python(await s.call_tool(name, args or {}))
         except Exception as e:  # noqa: BLE001 - surface auth problems as a refresh attempt
-            if attempt == 0 and ("401" in str(e) or "nauthorized" in str(e)) and refresh_access_token():
+            if attempt == 0 and refresh_access_token():  # e.g. token revoked/expired mid-call
                 continue
             raise
