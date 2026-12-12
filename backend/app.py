@@ -149,8 +149,12 @@ async def get_mode():
 
 
 @app.post("/mode", dependencies=[Depends(guard)])
-async def set_mode(body: ModeIn):
-    # The mod only lets world operators reach this (vault lever).
+async def set_mode(body: ModeIn, request: Request):
+    # The shared access key is NOT enough to change the orders mode: only requests from this same
+    # machine (the operator's own game + backend) may flip it. On a deployed backend the mode stays
+    # whatever .env ORDERS_MODE says. The mod additionally limits the vault lever to world operators.
+    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
+        raise HTTPException(status_code=403, detail="the orders mode can only be changed on the backend's machine")
     mode = market.set_orders_mode(body.mode)
     log.warning("orders mode set to %s by %s (vault lever)", mode, body.player)
     return {"ok": True, "mode": mode}
