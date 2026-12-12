@@ -19,11 +19,23 @@ public final class BackendClient {
 	private BackendClient() {}
 
 	public static CompletableFuture<JsonObject> post(String path, JsonObject body) {
-		HttpRequest request = HttpRequest.newBuilder(URI.create(IolConfig.backendUrl() + path))
-				.timeout(Duration.ofSeconds(120))
+		return send(HttpRequest.newBuilder(URI.create(IolConfig.backendUrl() + path))
 				.header("Content-Type", "application/json; charset=utf-8")
+				.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8)));
+	}
+
+	public static CompletableFuture<JsonObject> get(String pathAndQuery) {
+		return send(HttpRequest.newBuilder(URI.create(IolConfig.backendUrl() + pathAndQuery)).GET());
+	}
+
+	public static String q(String value) {
+		return java.net.URLEncoder.encode(value, StandardCharsets.UTF_8);
+	}
+
+	private static CompletableFuture<JsonObject> send(HttpRequest.Builder builder) {
+		HttpRequest request = builder
+				.timeout(Duration.ofSeconds(120))
 				.header("X-IOLCraft-Key", IolConfig.accessKey())
-				.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8))
 				.build();
 		return HTTP.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
 				.thenApply(response -> {

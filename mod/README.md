@@ -1,42 +1,46 @@
 # IOL Craft mod (Fabric, Minecraft 26.4)
 
-Single jar, no Fabric API. Build: `./build.sh` (uses the launcher's bundled JDK 25, copies the jar to `../release/mods/`).
+Single jar, no Fabric API. Server-side logic (works in single player); the client only needs the same jar.
+Talks to the backend over HTTP: [`../docs/api-contract.md`](../docs/api-contract.md) (v2).
 
-## Talking to villagers
-- Stand within **6 blocks** of a villager and type in chat. The **nearest** villager answers.
-  - Your message still shows in chat as usual.
-  - The mod shows `[Cartógrafo] pensando...`, then calls the backend `POST /chat` without blocking the game.
-  - The reply appears in green as `<[Cartógrafo] Aldeano> ...`, and the villager looks at you.
-- The villager's profession is sent to the backend: `farmer`, `librarian`, `armorer`/`weaponsmith`/`toolsmith`, `cartographer`, `cleric`, `nitwit`, `none`, …
-- If the backend proposes an order (`pending_order`), you see a confirmation box with the instrument, quantity, price, total in ARS and emeralds.
-  - Type **CONFIRMAR** or **CANCELAR**. Those two words are not broadcast to chat.
-  - **CONFIRMAR** first checks that you have enough emeralds, then calls `POST /confirm`. If the reply is `ok`, it takes `emeralds_charged` emeralds and gives you a **Certificate**: paper with a name colored by type (white acción, gold CEDEAR, aqua bono, green FCI) and lore with type, quantity, price, IOL order number and status. If your inventory is full, the Certificate drops at your feet.
-  - **CANCELAR** calls `POST /cancel`.
-- If the backend is down, the chat says so in red, including the URL it tried.
-- Contract: [`../docs/api-contract.md`](../docs/api-contract.md).
+## In game
+- **Edificio IOL:** the first time a player joins a world, a village-style hall (cobblestone, oak logs,
+  glass panes, spruce floor, glowstone roof) is built 9 blocks in front of them. It has the Terminal in the
+  middle and four agent villagers at their stalls: Herrero (armorer), Cartógrafo, Clérigo and Aldeano tonto.
+  They stay put (no AI) and are tagged `iolcraft_agent`.
+- **Terminal IOL** = any **lodestone** (a sign says "Terminal IOL"). Right-click it to open a chest menu:
+  instruments (gold ingot = CEDEAR, iron ingot = acción, paper = bono, wheat = FCI) → Comprar ×1/×5/×10 (emerald)
+  or Vender ×1 (redstone) → Confirmar / Cancelar → `POST /terminal/order` (market order).
+  Sneak + right-click keeps the vanilla lodestone behaviour.
+- **Villager offers:** every 20 s each agent villager's name shows its offer from `GET /offer`
+  (e.g. "Vendo YPF a 30 esmeraldas", green; advice in gold).
+  - Offers where the villager **sells** use the **real vanilla trading screen**: N emeralds → Certificate.
+    When the trade completes, the mod calls `POST /offer/accept`; if IOL refuses, the trade is undone
+    (certificate taken back, emeralds refunded). Reason, expiry and "puede no ejecutarse" are in the certificate lore.
+  - Offers where the villager **buys** open a small menu: Aceptar (you need the Certificate) / Cerrar.
+  - Cleric and nitwit only talk: right-click shows their line in chat.
+- **Certificates:** paper items (uncommon rarity) named `Certificado <TIPO> <SYMBOL> ×N`, with lore and a
+  custom-data tag (`symbol`, `quantity`) used to find them when selling.
 
 ## Config
-`config/iolcraft.properties` in the Minecraft folder. The mod creates it on first launch:
+`config/iolcraft.properties` in the game folder (created on first start):
 ```
 backend_url=http://localhost:8000
+access_key=<given privately>
 ```
 
-## Code
-| File | Role |
-|---|---|
-| `src/main/java/.../mixin/PlayerListChatMixin.java` | Hook: `PlayerList.broadcastChatMessage(PlayerChatMessage, ServerPlayer, ChatType.Bound)` at HEAD, cancellable |
-| `src/main/java/.../VillagerChat.java` | Nearest villager, pending orders per player, CONFIRMAR/CANCELAR, emeralds, Certificate item |
-| `src/main/java/.../BackendClient.java` | Async JSON POST with `java.net.http` + Gson (bundled with Minecraft) |
-| `src/main/java/.../IolConfig.java` | Reads/creates the config file |
-| `src/client/java/.../mixin/TitleScreenMixin.java` | "IOL Craft loaded" on the main menu |
+## Hooks (mixins)
+- `PlayerList.placeNewPlayer` TAIL: builds the hall once per player (tag `iolcraft_building_built`).
+- `ServerPlayerGameMode.useItemOn` HEAD: lodestone → Terminal.
+- `Villager.mobInteract` HEAD: agent villagers → trade screen, offer menu or line.
+- `AbstractVillager.notifyTrade` TAIL: completed vanilla trade → `/offer/accept` (undo if refused).
+- `MinecraftServer.tickServer` TAIL: refreshes offers every 400 ticks.
+- All targets are preloaded at startup, so a broken hook fails immediately (`defaultRequire: 1`).
 
-## Verified / not verified (2026-12-12)
-- Verified:
-  - compiles against 26.4 (every Minecraft API checked with `javap`);
-  - the dev client starts with `[iolcraft] loaded!` and creates the config file;
-  - **no mixin errors**. The mod loads the `PlayerList` class at startup on purpose, so a broken chat hook fails right away.
-- Not verified, because nobody drove the game UI:
-  - the in-world chat → villager → backend round trip;
-  - the confirmation flow, the Certificate item and the emerald removal.
+## Build
+`./build.sh` uses the JDK bundled with the Minecraft launcher and copies the jar to `../release/mods/`.
 
-  These need a running backend and a player in a world. Test by spawning a villager (`/summon villager ~ ~ ~ {VillagerData:{profession:"minecraft:cartographer"}}`) and typing next to it.
+## Verified / not verified
+- Verified: every Minecraft API checked with `javap` against the 26.4 jar; builds; dev client starts with all
+  mixins applied and no errors.
+- Not verified in a running world: the hall build, menus, vanilla trade + undo, offer signs and backend round trips.
