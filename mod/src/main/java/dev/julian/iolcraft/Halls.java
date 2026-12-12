@@ -1,0 +1,199 @@
+package dev.julian.iolcraft;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Optional;
+import java.util.Map;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.ai.village.poi.PoiManager;
+import net.minecraft.world.entity.ai.village.poi.PoiTypes;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.LevelResource;
+
+/**
+ * One Edificio IOL per village. Every ~10 s, looks for village bells (meeting points) near players
+ * in the overworld; for a bell with no hall within 80 blocks, finds a flat spot with no houses or
+ * roads 14-34 blocks away and builds the hall there, facing the bell. Built halls are stored in the world save folder
+ * (iolcraft_halls.txt) so each village gets exactly one, across restarts.
+ */
+public final class Halls {
+	private static final int CHECK_TICKS = 200;     // 10 s
+	private static final int SEARCH_RADIUS = 64;
+	private static final int HALL_SPACING = 80;
+	private static final String FILE = "iolcraft_halls.txt";
+
+	private static final List<BlockPos> HALLS = new ArrayList<>();
+	private static final int RETRY_TICKS = 1200; // retry a bell with no site after 60 s (chunks may load)
+	private static final Map<BlockPos, Integer> NO_SITE = new HashMap<>(); // bell -> tick of next attempt
+	private static Path loadedFrom;
+
+	private Halls() {}
+
+	public static void tick(MinecraftServer server) {
+		if (server.getTickCount() % CHECK_TICKS != 13) {
+			return;
+		}
+		ServerLevel level = server.overworld();
+		load(server);
+		for (ServerPlayer player : level.players()) {
+			Optional<BlockPos> bell = level.getPoiManager().findClosest(
+					holder -> holder.is(PoiTypes.MEETING), player.blockPosition(), SEARCH_RADIUS, PoiManager.Occupancy.ANY);
+			if (bell.isEmpty() || NO_SITE.getOrDefault(bell.get(), 0) > server.getTickCount() || hasHallNear(bell.get())) {
+				continue;
+			}
+			Site site = findSite(level, bell.get());
+			if (site == null) {
+				NO_SITE.put(bell.get(), server.getTickCount() + RETRY_TICKS);
+				IolCraft.LOGGER.info("[iolcraft] no flat spot for an IOL hall near the bell at {}", bell.get());
+				continue;
+			}
+			Building.build(level, site.origin, site.front);
+			HALLS.add(site.origin);
+			save(server);
+			IolCraft.LOGGER.info("[iolcraft] built IOL hall at {} facing {} (bell {})", site.origin, site.front, bell.get());
+			for (ServerPlayer p : level.players()) {
+				if (p.blockPosition().closerThan(site.origin, 96)) {
+					p.sendSystemMessage(Component.literal("En esta aldea abrió un Edificio IOL.").withStyle(ChatFormatting.GREEN));
+				}
+			}
+			return; // at most one build per cycle
+		}
+	}
+
+	private static boolean hasHallNear(BlockPos bell) {
+		for (BlockPos hall : HALLS) {
+			if (hall.closerThan(bell, HALL_SPACING)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private record Site(BlockPos origin, Direction front, int roughness) {}
+
+	/** Try a ring of spots around the bell (4 sides x lateral shifts x distances); keep the flattest, then the closest. */
+	private static Site findSite(ServerLevel level, BlockPos bell) {
+		Site best = null;
+		int bestDist = 0;
+		for (Direction away : Direction.Plane.HORIZONTAL) {
+			Direction side = away.getClockWise();
+			for (int dist = 14; dist <= 34; dist += 4) {
+				for (int shift : new int[] {0, -6, 6, -12, 12}) {
+					BlockPos front = bell.relative(away, dist).relative(side, shift); // front-center of the hall
+					Site s = evaluate(level, front, away.getOpposite());              // door faces the bell
+					if (s != null && (best == null || s.roughness < best.roughness
+							|| (s.roughness == best.roughness && dist < bestDist))) {
+						best = s;
+						bestDist = dist;
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	/** Ground height at a column: below trees, grass and flowers, but stops at water. */
+	private static int groundY(ServerLevel level, int x, int z) {
+		int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z) - 1;
+		for (int i = 0; i < 24; i++) {
+			BlockState s = level.getBlockState(new BlockPos(x, y, z));
+			boolean plant = s.is(BlockTags.LOGS, t -> true) || s.is(BlockTags.LEAVES, t -> true)
+					|| (s.canBeReplaced() && !s.liquid());
+			if (!plant) {
+				break;
+			}
+			y--;
+		}
+		return y + 1; // first free block above the ground
+	}
+
+	private static Site evaluate(ServerLevel level, BlockPos frontCenter, Direction front) {
+		Direction back = front.getOpposite(), right = front.getClockWise();
+		int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
+		long sum = 0;
+		int n = 0;
+		for (int lx = -8; lx <= 8; lx += 2) {
+			for (int lz = -4; lz <= 11; lz += 3) {
+				BlockPos col = frontCenter.relative(right, lx).relative(back, lz);
+				if (!level.hasChunkAt(col)) {
+					return null;
+				}
+				int h = groundY(level, col.getX(), col.getZ());
+				BlockState top = level.getBlockState(new BlockPos(col.getX(), h - 1, col.getZ()));
+				if (top.liquid() || manMade(top)) {
+					return null; // water, or part of a house/road
+				}
+				min = Math.min(min, h);
+				max = Math.max(max, h);
+				sum += h;
+				n++;
+			}
+		}
+		if (max - min > 3) {
+			return null;
+		}
+		int floorY = (int) Math.round((double) sum / n);
+		BlockPos origin = new BlockPos(frontCenter.getX(), floorY, frontCenter.getZ());
+		return new Site(origin, front, max - min);
+	}
+
+	private static boolean manMade(BlockState s) {
+		return s.is(BlockTags.PLANKS, x -> true) || s.is(BlockTags.DOORS, x -> true) || s.is(BlockTags.BEDS, x -> true)
+				|| s.is(BlockTags.STAIRS, x -> true) || s.is(BlockTags.SLABS, x -> true) || s.is(BlockTags.WOOL, x -> true)
+				|| s.is(BlockTags.FENCES, x -> true) || s.getBlock() == Blocks.DIRT_PATH || s.getBlock() == Blocks.COBBLESTONE
+				|| s.getBlock() == Blocks.BELL || s.getBlock() == Blocks.HAY_BLOCK || s.getBlock() == Blocks.GLASS_PANE;
+	}
+
+	// ---------------------------------------------------------------- persistence
+
+	private static Path file(MinecraftServer server) {
+		return server.getWorldPath(LevelResource.ROOT).resolve(FILE);
+	}
+
+	private static void load(MinecraftServer server) {
+		Path f = file(server);
+		if (f.equals(loadedFrom)) {
+			return;
+		}
+		HALLS.clear();
+		NO_SITE.clear();
+		loadedFrom = f;
+		try {
+			if (Files.exists(f)) {
+				for (String line : Files.readAllLines(f)) {
+					String[] p = line.trim().split("\\s+");
+					if (p.length == 3) {
+						HALLS.add(new BlockPos(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])));
+					}
+				}
+			}
+		} catch (IOException | NumberFormatException e) {
+			IolCraft.LOGGER.warn("[iolcraft] could not read {}: {}", f, e.toString());
+		}
+	}
+
+	private static void save(MinecraftServer server) {
+		StringBuilder sb = new StringBuilder();
+		for (BlockPos h : HALLS) {
+			sb.append(h.getX()).append(' ').append(h.getY()).append(' ').append(h.getZ()).append('\n');
+		}
+		try {
+			Files.writeString(file(server), sb.toString());
+		} catch (IOException e) {
+			IolCraft.LOGGER.warn("[iolcraft] could not save halls: {}", e.toString());
+		}
+	}
+}

@@ -15,8 +15,7 @@ public class IolCraft implements ModInitializer {
 		IolConfig.load();
 		// Load (not initialize) the classes our mixins target, so a broken hook fails at startup
 		// instead of only when a world is opened.
-		for (String name : new String[] {"net.minecraft.server.players.PlayerList",
-				"net.minecraft.server.level.ServerPlayerGameMode", "net.minecraft.world.entity.npc.villager.Villager",
+		for (String name : new String[] {"net.minecraft.server.level.ServerPlayerGameMode", "net.minecraft.world.entity.npc.villager.Villager",
 				"net.minecraft.world.entity.npc.villager.AbstractVillager", "net.minecraft.server.MinecraftServer"}) {
 			try {
 				Class.forName(name, false, IolCraft.class.getClassLoader());
