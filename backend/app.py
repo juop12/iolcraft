@@ -18,7 +18,7 @@ log = logging.getLogger("iolcraft")
 app = FastAPI(title="IOL Craft backend", docs_url=None, redoc_url=None, openapi_url=None)
 
 # ---- Abuse protection -------------------------------------------------------------------
-# 1) Access key: if IOLCRAFT_ACCESS_KEY is set in .env, every request needs the header
+# 1) Access key: IOLCRAFT_ACCESS_KEY must be set (else 503); every request needs the header
 #    X-IOLCraft-Key with that value (the mod reads it from config/iolcraft.properties).
 #    It MUST be set before deploying publicly; the key is given to judges privately.
 # 2) Rate limits per IP and per player, plus a global daily cap (protects the Gemini quota
@@ -42,7 +42,9 @@ def _rate_ok(bucket: str, limit: int, window: float = 60.0) -> bool:
 
 async def guard(request: Request):
     key = iol._env("IOLCRAFT_ACCESS_KEY")
-    if key and not hmac.compare_digest(request.headers.get("X-IOLCraft-Key", ""), key):
+    if not key:  # fail closed: never serve without an access key configured
+        raise HTTPException(status_code=503, detail="access key not configured on the server")
+    if not hmac.compare_digest(request.headers.get("X-IOLCraft-Key", ""), key):
         raise HTTPException(status_code=401, detail="missing or wrong access key")
     ip = request.client.host if request.client else "?"
     if not _rate_ok(f"ip:{ip}", PER_IP_PER_MIN):

@@ -33,7 +33,7 @@ Reglas:
 - No prometas ganancias. Explicá el riesgo en una frase. La decisión es del jugador.
 - Nunca operes por tu cuenta. Para comprar o vender: primero validate_order; si es válida, llamá a
   propose_order con los MISMOS datos y el validation_id, y pedile al jugador que escriba CONFIRMAR.
-  Tipo de orden: "limit" con limit_price = último precio (o "market" si no hay precio), settlement_term "t1",
+  Tipo de orden: SIEMPRE "limit" con limit_price = último precio de get_asset_quote, settlement_term "t1",
   usá quantity (cantidad entera de unidades), y en rationale poné las palabras del jugador o "unspecified".
 - Los CEDEARs y acciones argentinas operan en market "BCBA" (en pesos).
 """
@@ -58,7 +58,7 @@ DEFAULT = ("Corredor", "Corredor general del Edificio IOL: explicás instrumento
 
 PROPOSE_ORDER = types.FunctionDeclaration(
     name="propose_order",
-    description="Show a VALIDATED order to the player for confirmation. Call only after validate_order returned a validation_id.",
+    description="Show a VALIDATED limit order to the player for confirmation. Use exactly the same asset, market, side, type, settlement_term, quantity and limit_price you passed to validate_order, plus its validation_id.",
     parameters_json_schema={
         "type": "object",
         "properties": {
@@ -68,11 +68,10 @@ PROPOSE_ORDER = types.FunctionDeclaration(
             "type": {"type": "string"}, "settlement_term": {"type": "string"},
             "quantity": {"type": "number"}, "limit_price": {"type": "number"},
             "instrument_type": {"type": "string", "enum": ["accion", "cedear", "bono", "fci"]},
-            "price_ars": {"type": "number", "description": "price per unit in pesos"},
             "rationale": {"type": "string"},
         },
         "required": ["validation_id", "asset", "market", "side", "type", "settlement_term",
-                     "quantity", "instrument_type", "price_ars"],
+                     "quantity", "limit_price", "instrument_type"],
     },
 )
 
@@ -146,7 +145,7 @@ async def chat(player: str, villager_id: str, profession: str, message: str, eme
 
     client = _client()
     proposed: PendingOrder | None = None
-    valid_ids: set[str] = set()
+    validated: dict[str, dict] = {}   # validation_id -> exact args IOL validated (trusted)
 
     async with iol.session() as s:
         decls = []
@@ -178,14 +177,24 @@ async def chat(player: str, villager_id: str, profession: str, message: str, eme
             for fc in calls:
                 args = dict(fc.args or {})
                 if fc.name == "propose_order":
-                    if args.get("validation_id") not in valid_ids:
+                    # Trust only what IOL validated: the order shown, capped and charged is built from the
+                    # validate_order arguments, never from numbers the model makes up here.
+                    v = validated.get(str(args.get("validation_id")))
+                    keys = ("asset", "market", "side", "type", "settlement_term", "quantity", "limit_price")
+                    if v is None:
                         out = {"error": "validation_id unknown: call validate_order first and use its validation_id"}
+                    elif any(str(v.get(k)) != str(args.get(k)) for k in keys):
+                        out = {"error": "propose_order must use exactly the arguments passed to validate_order"}
+                    elif v.get("type") != "limit" or not v.get("limit_price") or not v.get("quantity") \
+                            or float(v["quantity"]) <= 0 or float(v["limit_price"]) <= 0:
+                        out = {"error": "only limit orders with positive quantity and limit_price are allowed"}
                     else:
-                        place_args = {k: args[k] for k in ("validation_id", "asset", "market", "side", "type",
-                                                           "settlement_term", "quantity", "limit_price", "rationale")
-                                      if args.get(k) is not None}
+                        place_args = {k: v[k] for k in keys}
+                        place_args["validation_id"] = args["validation_id"]
+                        place_args["rationale"] = str(v.get("rationale") or "unspecified")[:200]
                         proposed = PendingOrder(uuid.uuid4().hex[:8], player, place_args,
-                                                args["instrument_type"], float(args["price_ars"]))
+                                                str(args.get("instrument_type") or "accion"),
+                                                float(v["limit_price"]))
                         MEMORY.pending[proposed.order_id] = proposed
                         out = {"ok": True, "shown_to_player": proposed.to_json()}
                 elif fc.name in allowed:
@@ -194,7 +203,7 @@ async def chat(player: str, villager_id: str, profession: str, message: str, eme
                     except Exception as e:  # noqa: BLE001 - give the model the error
                         out = {"error": str(e)[:500]}
                     if fc.name == "validate_order" and isinstance(out, dict) and out.get("validation_id"):
-                        valid_ids.add(out["validation_id"])
+                        validated[str(out["validation_id"])] = args
                 else:
                     out = {"error": f"tool {fc.name} not allowed for this villager"}
                 if not isinstance(out, dict):
