@@ -59,6 +59,28 @@ access_key=<same value as IOLCRAFT_ACCESS_KEY>
 ```
 Logs: backend window and `<minecraft folder>/logs/latest.log`.
 
+## Deploy on Render (so judges can play on their own laptops)
+The backend runs as a free Render web service; each judge only installs the mod.
+1. **Stop the backend on the Mac first.** IOL rotates the refresh token on every refresh, so two
+   backends sharing one login would log each other out.
+2. Render dashboard → **New → Blueprint** → pick this repo (it reads `render.yaml`).
+3. Paste the secrets from `backend/.env` when asked: `GEMINI_API_KEY`, `IOL_MCP_CLIENT_ID`,
+   `IOL_MCP_ACCESS_TOKEN`, `IOL_MCP_REFRESH_TOKEN`, `IOLCRAFT_ACCESS_KEY`.
+4. Create a Render API key (Account settings → API keys) and set it as `RENDER_API_KEY`.
+   After the first deploy, copy the service id (`srv-...`, in the service URL) into `RENDER_SERVICE_ID`
+   and redeploy. With both set, every rotated IOL token is saved back to the service's env vars and
+   read again on boot, so the login survives the free tier's sleep/restart.
+5. Check `https://<service>.onrender.com/ping` returns `{"ok":true}`.
+6. Each judge's `config/iolcraft.properties` (in the `.minecraft` folder):
+   ```
+   backend_url=https://<service>.onrender.com
+   access_key=<IOLCRAFT_ACCESS_KEY>
+   ```
+   Share the access key privately (not in the repo).
+
+On Render the orders mode is fixed by `ORDERS_MODE` (simulator); the vault lever cannot change it.
+The free instance sleeps after ~15 min idle: the first request after that takes ~50 s.
+
 ## Demo script
 1. New world: the **Latverians monument** is near spawn. Walk into a village and wait ~10 s for the Edificio IOL.
 2. **Terminal** (lodestone): CEDEARs/acciones/bonos → **GGAL** → buy ×1 → confirm → Certificate in inventory,

@@ -3,6 +3,7 @@
 Run:  .venv/bin/uvicorn app:app --port 8000
 """
 import hmac
+import os
 import logging
 import time
 from collections import defaultdict, deque
@@ -41,13 +42,30 @@ def _rate_ok(bucket: str, limit: int, window: float = 60.0) -> bool:
     return True
 
 
+ON_RENDER = bool(os.environ.get("RENDER"))  # Render sets RENDER=true in every service
+
+
+def client_ip(request: Request) -> str:
+    """Caller IP for rate limiting. Behind Render's proxy (Cloudflare in front) the socket peer is the
+    proxy, so use CF-Connecting-IP (set by Cloudflare, overwritten on every request) or the LAST
+    X-Forwarded-For hop (the one Render's proxy appended; earlier hops are client-controlled)."""
+    if ON_RENDER:
+        cf = request.headers.get("cf-connecting-ip", "").strip()
+        if cf:
+            return cf
+        xff = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+        if xff:
+            return xff[-1]
+    return request.client.host if request.client else "?"
+
+
 async def guard(request: Request):
     key = iol._env("IOLCRAFT_ACCESS_KEY")
     if not key:  # fail closed: never serve without an access key configured
         raise HTTPException(status_code=503, detail="access key not configured on the server")
     if not hmac.compare_digest(request.headers.get("X-IOLCraft-Key", ""), key):
         raise HTTPException(status_code=401, detail="missing or wrong access key")
-    ip = request.client.host if request.client else "?"
+    ip = client_ip(request)
     if not _rate_ok(f"ip:{ip}", PER_IP_PER_MIN):
         raise HTTPException(status_code=429, detail="too many requests, slow down")
     today = time.strftime("%Y-%m-%d")
@@ -76,6 +94,12 @@ class AcceptIn(BaseModel):
 def _fail(e: Exception) -> dict:
     log.exception("request failed")
     return {"ok": False, "reply": f"Error con IOL: {type(e).__name__}", "emeralds_delta": 0, "certificate": None}
+
+
+@app.get("/ping")
+async def ping():
+    """Public liveness check for Render (no key, no data)."""
+    return {"ok": True}
 
 
 @app.get("/health", dependencies=[Depends(guard)])
@@ -156,7 +180,8 @@ async def set_mode(body: ModeIn, request: Request):
     # The shared access key is NOT enough to change the orders mode: only requests from this same
     # machine (the operator's own game + backend) may flip it. On a deployed backend the mode stays
     # whatever .env ORDERS_MODE says. The mod additionally limits the vault lever to world operators.
-    if (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
+    # Deployed (Render): never changeable at runtime; behind a proxy "localhost" could be spoofed.
+    if ON_RENDER or (request.client.host if request.client else "") not in ("127.0.0.1", "::1"):
         raise HTTPException(status_code=403, detail="the orders mode can only be changed on the backend's machine")
     mode = market.set_orders_mode(body.mode)
     log.warning("orders mode set to %s by %s (vault lever)", mode, body.player)

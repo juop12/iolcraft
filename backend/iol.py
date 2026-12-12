@@ -1,7 +1,9 @@
 """Thin async client for the IOL MCP server (streamable HTTP + OAuth bearer token)."""
 import base64
 import json
+import logging
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -14,6 +16,7 @@ from mcp.client.streamable_http import streamable_http_client
 ENV_FILE = Path(__file__).with_name(".env")
 MCP_URL = "https://mcp.invertironline.com"
 UA = "IOLCraft/0.1 (HackaIOL hackathon)"
+log = logging.getLogger("iolcraft.iol")
 
 
 def _env(name: str) -> str:
@@ -21,22 +24,98 @@ def _env(name: str) -> str:
     return os.environ.get(name, "")
 
 
+# ---- Token store ------------------------------------------------------------------------------
+# IOL ROTATES the refresh token on every refresh, so the newest pair must never be lost or reused.
+#  - Kept in memory (source of truth while the process lives), guarded by a lock.
+#  - Local: also written to backend/.env (if it exists), as before.
+#  - Render (RENDER_API_KEY + RENDER_SERVICE_ID set): also saved as the service's env vars through the
+#    Render API, and read back from the API on boot, because Render only applies env var changes on
+#    the next deploy and its disk is wiped when the free instance sleeps.
+_tokens: dict[str, str] = {}
+_lock = threading.Lock()
+_last_refresh = 0.0
+_boot_loaded = False
+RENDER_API = "https://api.render.com/v1"
+
+
+def _render_creds() -> tuple[str, str] | None:
+    key, sid = os.environ.get("RENDER_API_KEY", ""), os.environ.get("RENDER_SERVICE_ID", "")
+    return (key, sid) if key and sid else None
+
+
+def _load_from_render() -> None:
+    """On first use, take the newest saved tokens from the Render API (if configured)."""
+    global _boot_loaded
+    if _boot_loaded:
+        return
+    _boot_loaded = True
+    creds = _render_creds()
+    if not creds:
+        return
+    try:
+        r = httpx2.get(f"{RENDER_API}/services/{creds[1]}/env-vars", params={"limit": 100},
+                       headers={"Authorization": f"Bearer {creds[0]}", "Accept": "application/json"}, timeout=20)
+        r.raise_for_status()
+        for item in r.json():
+            ev = item.get("envVar", item) if isinstance(item, dict) else {}
+            if ev.get("key") in ("IOL_MCP_ACCESS_TOKEN", "IOL_MCP_REFRESH_TOKEN") and ev.get("value"):
+                _tokens[ev["key"]] = ev["value"]
+        log.info("loaded IOL tokens from the Render API")
+    except Exception as e:  # noqa: BLE001 - fall back to the deployed env vars
+        log.warning("could not read tokens from the Render API (%s)", type(e).__name__)
+
+
+def _save_to_render(pairs: dict[str, str]) -> None:
+    creds = _render_creds()
+    if not creds:
+        return
+    for k, v in pairs.items():
+        try:
+            r = httpx2.put(f"{RENDER_API}/services/{creds[1]}/env-vars/{k}", json={"value": v}, timeout=20,
+                           headers={"Authorization": f"Bearer {creds[0]}", "Accept": "application/json"})
+            r.raise_for_status()
+        except Exception as e:  # noqa: BLE001 - never log the value
+            log.warning("could not save %s to the Render API (%s)", k, type(e).__name__)
+
+
+def token(name: str) -> str:
+    """Current IOL token (memory first, then Render API on boot, then env/.env)."""
+    if not _tokens:
+        with _lock:
+            _load_from_render()
+    return _tokens.get(name) or _env(name)
+
+
 def refresh_access_token() -> bool:
-    """Use the refresh token to get a new access token; returns True on success."""
-    refresh, client_id = _env("IOL_MCP_REFRESH_TOKEN"), _env("IOL_MCP_CLIENT_ID")
-    if not refresh or not client_id:
-        return False
-    r = httpx2.post(f"{MCP_URL}/token", headers={"User-Agent": UA, "Accept": "application/json"}, data={
-        "grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id, "resource": MCP_URL})
-    if r.status_code != 200:
-        return False
-    tok = r.json()
-    lines = [l for l in ENV_FILE.read_text().splitlines()
-             if not l.startswith(("IOL_MCP_ACCESS_TOKEN=", "IOL_MCP_REFRESH_TOKEN="))]
-    lines += [f"IOL_MCP_ACCESS_TOKEN={tok['access_token']}",
-              f"IOL_MCP_REFRESH_TOKEN={tok.get('refresh_token', refresh)}"]
-    ENV_FILE.write_text("\n".join(lines) + "\n")
-    return True
+    """Use the refresh token to get a new access token; returns True on success. Thread-safe."""
+    global _last_refresh
+    with _lock:
+        _load_from_render()
+        if time.time() - _last_refresh < 10:  # another request just refreshed: use its tokens
+            return True
+        refresh = _tokens.get("IOL_MCP_REFRESH_TOKEN") or _env("IOL_MCP_REFRESH_TOKEN")
+        client_id = _env("IOL_MCP_CLIENT_ID")
+        if not refresh or not client_id:
+            return False
+        r = httpx2.post(f"{MCP_URL}/token", headers={"User-Agent": UA, "Accept": "application/json"}, data={
+            "grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id, "resource": MCP_URL})
+        if r.status_code != 200:
+            log.warning("IOL token refresh failed (HTTP %s)", r.status_code)
+            return False
+        tok = r.json()
+        new = {"IOL_MCP_ACCESS_TOKEN": tok["access_token"],
+               "IOL_MCP_REFRESH_TOKEN": tok.get("refresh_token", refresh)}
+        _tokens.update(new)
+        _last_refresh = time.time()
+        if ENV_FILE.exists():
+            lines = [l for l in ENV_FILE.read_text().splitlines()
+                     if not l.startswith(("IOL_MCP_ACCESS_TOKEN=", "IOL_MCP_REFRESH_TOKEN="))]
+            lines += [f"{k}={v}" for k, v in new.items()]
+            ENV_FILE.write_text("\n".join(lines) + "\n")
+        else:  # no .env (Render): keep os.environ in step so _env() never returns the rotated-out token
+            os.environ.update(new)
+        _save_to_render(new)
+        return True
 
 
 def _expires_at(token: str) -> float:
@@ -50,12 +129,12 @@ def _expires_at(token: str) -> float:
 @asynccontextmanager
 async def session():
     """Open an initialized MCP session to IOL (refreshes the token ~2 min before it expires)."""
-    token = _env("IOL_MCP_ACCESS_TOKEN")
-    if token and _expires_at(token) - time.time() < 120 and refresh_access_token():
-        token = _env("IOL_MCP_ACCESS_TOKEN")
-    if not token:
+    tok = token("IOL_MCP_ACCESS_TOKEN")
+    if (not tok or _expires_at(tok) - time.time() < 120) and refresh_access_token():
+        tok = token("IOL_MCP_ACCESS_TOKEN")
+    if not tok:
         raise RuntimeError("No IOL token: run `.venv/bin/python iol_login.py` first.")
-    client = httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}", "User-Agent": UA},
+    client = httpx2.AsyncClient(headers={"Authorization": f"Bearer {tok}", "User-Agent": UA},
                                 timeout=httpx2.Timeout(60, read=120))
     async with client, streamable_http_client(MCP_URL, http_client=client) as streams:
         read, write = streams[0], streams[1]

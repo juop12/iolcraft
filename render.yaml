@@ -1,0 +1,54 @@
+# Render Blueprint for the IOL Craft backend (free web service).
+# New > Blueprint > pick this repo. Secrets (sync: false) are asked for in the dashboard: paste them
+# from backend/.env. Never commit their values.
+services:
+  - type: web
+    name: iolcraft-backend
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ping
+    autoDeploy: false
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      # --- secrets: set in the dashboard ---
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: IOL_MCP_CLIENT_ID
+        sync: false
+      - key: IOL_MCP_ACCESS_TOKEN
+        sync: false
+      - key: IOL_MCP_REFRESH_TOKEN
+        sync: false
+      - key: IOLCRAFT_ACCESS_KEY
+        sync: false
+      - key: RENDER_API_KEY
+        sync: false
+      - key: RENDER_SERVICE_ID
+        sync: false
+      # --- plain settings ---
+      - key: ORDERS_MODE
+        value: simulator
+      - key: PRICE_SOURCE
+        value: iol
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_MAX_PER_MIN
+        value: "8"
+      - key: GEMINI_MAX_PER_DAY
+        value: "300"
+      - key: MAX_ORDER_ARS
+        value: "100000"
+      - key: MAX_DAILY_ARS
+        value: "500000"
+      - key: MAX_GLOBAL_DAILY_ARS
+        value: "2000000"
+      - key: OFFER_MAX_PCT
+        value: "0.05"
+      - key: ARS_PER_EMERALD
+        value: "1000"
+      - key: DAILY_REQUEST_LIMIT
+        value: "1000"
