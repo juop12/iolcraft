@@ -1,11 +1,12 @@
 """Demo instruments, quotes (server-side, trusted) and the order gate."""
 import datetime as dt
+import json
 import math
+import random
 import time
 
 import iol
 
-ARS_PER_EMERALD = 1000
 CACHE_S = 120
 
 INSTRUMENTS = [
@@ -21,8 +22,69 @@ BY_SYMBOL = {i["symbol"]: i for i in INSTRUMENTS}
 _cache: dict[str, tuple[float, dict]] = {}
 
 
+def ars_per_emerald() -> float:
+    try:
+        return float(iol._env("ARS_PER_EMERALD") or 1000) or 1000.0
+    except ValueError:
+        return 1000.0
+
+
 def emeralds(ars: float) -> int:
-    return max(1, math.ceil(ars / ARS_PER_EMERALD))
+    return max(1, math.ceil(ars / ars_per_emerald()))
+
+
+# ---- Price source: real IOL MCP (default) or MOCK test mode ------------------------------------
+# PRICE_SOURCE=mock: fake but plausible prices and MOCK certificates, no IOL call at all, so the mod
+# still works if the MCP is down. Never sends orders anywhere.
+MOCK_BASE = {"AAPL": 29800.0, "MSFT": 26500.0, "TSLA": 40000.0, "GGAL": 5100.0, "YPFD": 5750.0, "AL30": 89000.0}
+
+
+def price_source() -> str:
+    return "mock" if (iol._env("PRICE_SOURCE") or "iol").strip().lower() == "mock" else "iol"
+
+
+def _mock_quote(symbol: str) -> dict:
+    inst = BY_SYMBOL[symbol]
+    base = MOCK_BASE[symbol]
+    # Deterministic-ish random walk: stable within a 2-minute bucket, drifts slowly over the day.
+    bucket = int(time.time() // CACHE_S)
+    rnd = random.Random(f"{symbol}-{bucket // 30}")
+    day = rnd.uniform(-3.0, 3.0)
+    wobble = random.Random(f"{symbol}-{bucket}").uniform(-0.4, 0.4)
+    price = round(base * (1 + (day + wobble) / 100), 2)
+    return {**inst, "price_ars": price, "units_per_lot": 1, "price_emeralds": emeralds(price),
+            "day_change_pct": round(day + wobble, 2), "high_52w": round(base * 1.35, 2),
+            "low_52w": round(base * 0.7, 2), "source": "mock"}
+
+
+async def portfolio() -> dict:
+    """Player's IOL portfolio (empty in mock mode)."""
+    if price_source() == "mock":
+        return {"positions": []}
+    return await iol.call("get_portfolio", {})
+
+
+# ---- Daily cap per player (MAX_DAILY_ARS) ---------------------------------------------------------
+DAILY_FILE = iol.ENV_FILE.with_name(".daily_spend.json")
+
+
+def _daily_load() -> dict:
+    today = time.strftime("%Y-%m-%d")
+    try:
+        d = json.loads(DAILY_FILE.read_text())
+    except (OSError, ValueError):
+        d = {}
+    return d if d.get("date") == today else {"date": today, "players": {}}
+
+
+def daily_used(player: str) -> float:
+    return float(_daily_load()["players"].get(player, 0.0))
+
+
+def _daily_add(player: str, ars: float) -> None:
+    d = _daily_load()
+    d["players"][player] = round(float(d["players"].get(player, 0.0)) + ars, 2)
+    DAILY_FILE.write_text(json.dumps(d))
 
 
 def _num(x):
@@ -55,6 +117,8 @@ def _range_52w(hist) -> tuple[float | None, float | None]:
 
 async def quote(symbol: str) -> dict:
     """Trusted market data for one demo instrument (cached CACHE_S seconds)."""
+    if price_source() == "mock":
+        return _mock_quote(symbol)
     inst = BY_SYMBOL[symbol]
     hit = _cache.get(symbol)
     if hit and time.time() - hit[0] < CACHE_S:
@@ -93,6 +157,14 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
     if total > max_ars:
         return {"ok": False, "reply": f"Supera el tope por operación ({max_ars:,.0f} pesos).", "emeralds_delta": 0,
                 "certificate": None}
+    max_day = float(iol._env("MAX_DAILY_ARS") or 500000)
+    used = daily_used(player)
+    if used + total > max_day:
+        return {"ok": False, "reply": f"Supera tu tope diario ({max_day:,.0f} pesos; ya usaste {used:,.0f}). "
+                                      "Volvé mañana.", "emeralds_delta": 0, "certificate": None}
+    if price_source() == "mock":
+        _daily_add(player, total)
+        return _result(player, symbol, side, lots, order_type, price, total, q, "MOCK", "prueba (precios falsos)")
     args = {"asset": symbol, "market": q["market"], "side": side, "type": order_type, "settlement_term": "t1",
             "rationale": rationale[:200] or "unspecified"}
     if order_type == "market" and side == "buy":
@@ -122,10 +194,17 @@ async def place(player: str, symbol: str, side: str, lots: int, order_type: str,
         number = str(placed.get("order_id") or placed.get("order_number") or placed.get("id") or "?")
         status = str(placed.get("status") or "enviada")
 
+    _daily_add(player, total)
+    return _result(player, symbol, side, lots, order_type, price, total, q, number, status)
+
+
+def _result(player: str, symbol: str, side: str, lots: int, order_type: str, price: float, total: float, q: dict,
+            number: str, status: str) -> dict:
     em = emeralds(total)
     verb = "Compraste" if side == "buy" else "Vendiste"
     kind = "a mercado" if order_type == "market" else f"con orden límite a {price:,.0f} pesos"
-    suffix = " (DEMO: validada por IOL, no enviada)" if number == "DEMO" else f" (orden n° {number})"
+    suffix = {"DEMO": " (DEMO: validada por IOL, no enviada)",
+              "MOCK": " (MODO PRUEBA: precios falsos, sin IOL)"}.get(number, f" (orden n° {number})")
     cert = None if side == "sell" else {
         "symbol": symbol, "name": q["name"], "instrument_type": q["instrument_type"], "quantity": lots,
         "price_ars": round(price, 2), "order_number": number, "status": status}

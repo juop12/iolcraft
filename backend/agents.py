@@ -86,7 +86,7 @@ async def _trade_offer(villager_id: str, profession: str) -> dict:
     # 'buy' offers (villager buys from the player) only for assets the account already holds:
     # IOL rejects selling what isn't in the portfolio.
     try:
-        port = await iol.call("get_portfolio", {})
+        port = await market.portfolio()
         held = {str(p.get("symbol") or p.get("asset") or "").upper() for p in (port or {}).get("positions", [])
                 if isinstance(p, dict)}
     except Exception:  # noqa: BLE001
@@ -137,7 +137,7 @@ async def _advice(villager_id: str, profession: str) -> dict:
         return {"villager_id": villager_id, "kind": "advice", "sign": sign[:40], "reason": reason[:160],
                 "_expires_at": time.time() + OFFER_TTL_S}
     # cleric: portfolio advice
-    port = await iol.call("get_portfolio", {})
+    port = await market.portfolio()
     positions = port.get("positions", []) if isinstance(port, dict) else []
     total = (port or {}).get("total_valuation") or 0
     ai = await _ask_gemini(

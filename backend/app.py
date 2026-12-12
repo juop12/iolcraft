@@ -80,13 +80,16 @@ def _fail(e: Exception) -> dict:
 
 @app.get("/health", dependencies=[Depends(guard)])
 async def health():
+    if market.price_source() == "mock":
+        return {"ok": True, "iol_connected": False, "price_source": "mock",
+                "orders_mode": market.orders_mode(), "arg_usd_t0": None}
     try:
         bal = await iol.call("get_balance")
         usd = bal["arg_usd"]["totals"]["t0"] if isinstance(bal, dict) else None
-        return {"ok": True, "iol_connected": True,
+        return {"ok": True, "iol_connected": True, "price_source": "iol",
                 "orders_mode": market.orders_mode(), "arg_usd_t0": usd}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "iol_connected": False, "error": str(e)[:300]}
+        return {"ok": False, "iol_connected": False, "price_source": "iol", "error": str(e)[:300]}
 
 
 @app.get("/instruments", dependencies=[Depends(guard)])
