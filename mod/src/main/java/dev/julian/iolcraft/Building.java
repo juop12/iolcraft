@@ -3,26 +3,34 @@ package dev.julian.iolcraft;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BiomeTags;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.npc.villager.Villager;
 import net.minecraft.world.entity.npc.villager.VillagerProfession;
 import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CrossCollisionBlock;
+import net.minecraft.world.level.block.DaylightDetectorBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock;
 import net.minecraft.world.level.block.HorizontalDirectionalBlock;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.LanternBlock;
-import net.minecraft.world.level.block.RotatedPillarBlock;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.StairBlock;
 import net.minecraft.world.level.block.StandingSignBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.WallBannerBlock;
+import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.WallSignBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
@@ -35,21 +43,41 @@ import net.minecraft.world.level.block.state.properties.Half;
 import net.minecraft.world.level.block.state.properties.SlabType;
 
 /**
- * The "Edificio IOL": a village building in a JeraCraft-like style (stone base with moss,
- * stripped spruce frame, calcite walls, dark oak gable roof, shutters, flower boxes, porch).
+ * The "Edificio IOL": a stone temple of finance inspired by the old New York Stock Exchange on Wall
+ * Street. Raised podium, wide quartz staircase, six tall columns, a triangular pediment with a big
+ * "IOL" in white quartz on purple (as in the IOL Craft logo) flanked by purple banners, gold accents, an iron gate that opens by itself
+ * (pressure plates), and vanilla redstone night lights (inverted daylight detectors on lamps).
+ * Desert villages get a sandstone version; snowy villages get snow on the cornice and plaza.
  *
- * Local coordinates: lx = across (-7..7, walls at +-7), lz = depth (0 = front wall with the door,
- * 10 = back wall), ly = height (0 = floor level). The front faces {@code front} (towards the bell).
+ * Local coordinates: lx = across (walls at +-HALF_W), lz = depth (0 = facade wall with the gate,
+ * DEPTH = back wall; negative = portico, stairs and plaza), ly = height (0 = hall floor level, the
+ * floor blocks are at ly -1). The podium raises the hall 2 blocks above the plaza (plaza blocks at
+ * ly -3). The front faces {@code front} (towards the bell).
+ *
+ * Footprint used by the site finder ({@link Halls}): lx -10..10, lz -9..15, up to ly 17.
  */
 public final class Building {
-	public static final int HALF_W = 7;   // walls at lx = +-7
-	public static final int DEPTH = 10;   // walls at lz = 0 and 10
-	private static final int WALL_TOP = 4; // wall rows ly 0..4
+	public static final int HALF_W = 8;    // side walls at lx = +-8
+	public static final int DEPTH = 13;    // facade wall at lz = 0, back wall at lz = 13
+	public static final int MIN_X = -10, MAX_X = 10, MIN_Z = -9, MAX_Z = 15, TOP_Y = 17;
+	public static final int PODIUM = 2;    // hall floor is 2 blocks above the plaza
+	private static final int WALL_TOP = 9; // wall rows ly 0..9, ceiling/roof deck at ly 10
+	private static final int DECK = WALL_TOP + 1;
 	private static final int FLAGS = 2 | 16; // send to clients, skip neighbour shape updates (keeps doors/lanterns)
 
+	/** Biome-dependent stone set. */
+	private record Palette(Block wall, Block trim, Block base, Block plazaA, Block plazaB, Block steps, Block post) {}
+
+	private static final Palette STONE = new Palette(Blocks.STONE_BRICKS, Blocks.POLISHED_ANDESITE, Blocks.DEEPSLATE_TILES,
+			Blocks.POLISHED_ANDESITE, Blocks.STONE_BRICKS, Blocks.SMOOTH_QUARTZ_STAIRS, Blocks.STONE_BRICK_WALL);
+	private static final Palette SAND = new Palette(Blocks.CUT_SANDSTONE, Blocks.SMOOTH_SANDSTONE, Blocks.CHISELED_SANDSTONE,
+			Blocks.SMOOTH_SANDSTONE, Blocks.CUT_SANDSTONE, Blocks.SMOOTH_SANDSTONE_STAIRS, Blocks.SANDSTONE_WALL);
+
 	private final ServerLevel level;
-	private final BlockPos origin; // front-center of the building, at floor level
+	private final BlockPos origin; // front-center of the facade, at hall floor level
 	private final Direction front, back, right, left;
+	private final Palette pal;
+	private final boolean snowy;
 
 	private Building(ServerLevel level, BlockPos origin, Direction front) {
 		this.level = level;
@@ -58,18 +86,28 @@ public final class Building {
 		this.back = front.getOpposite();
 		this.right = front.getClockWise();
 		this.left = right.getOpposite();
+		Holder<Biome> biome = level.getBiome(origin.getX(), origin.getY(), origin.getZ());
+		this.pal = biome.is(BiomeTags.HAS_VILLAGE_DESERT) ? SAND : STONE;
+		this.snowy = biome.is(BiomeTags.HAS_VILLAGE_SNOWY);
 	}
 
-	/** Footprint used by the site finder: lx -8..8, lz -4..11. */
+	/** {@code origin}: front-center of the facade at hall floor level (plaza level + {@link #PODIUM}). */
 	public static void build(ServerLevel level, BlockPos origin, Direction front) {
 		Building b = new Building(level, origin, front);
 		b.foundationAndClear();
 		b.floor();
+		b.stairsAndPlaza();
 		b.walls();
+		b.portico();
 		b.roof();
-		b.porch();
+		b.pediment();
+		b.lights();
 		b.vault();
 		b.interior();
+		if (b.snowy) {
+			b.snow();
+		}
+		b.connectShapes();
 		b.villagers();
 	}
 
@@ -97,189 +135,333 @@ public final class Building {
 		}
 	}
 
-	private static boolean mossy(int a, int b) {
-		return Math.floorMod(a * 31 + b * 17, 5) == 0;
+	private void fill(int x1, int y1, int z1, int x2, int y2, int z2, Block block) {
+		fill(x1, y1, z1, x2, y2, z2, block.defaultBlockState());
 	}
 
 	private BlockState stairs(Block block, Direction facing, Half half) {
 		return block.defaultBlockState().setValue(StairBlock.FACING, facing).setValue(StairBlock.HALF, half);
 	}
 
-	private BlockState log(Direction.Axis axis) {
-		return Blocks.STRIPPED_SPRUCE_LOG.defaultBlockState().setValue(RotatedPillarBlock.AXIS, axis);
-	}
-
 	private BlockState slab(Block block, SlabType type) {
 		return block.defaultBlockState().setValue(SlabBlock.TYPE, type);
-	}
-
-	private BlockState shutter() {
-		return Blocks.SPRUCE_TRAPDOOR.defaultBlockState()
-				.setValue(HorizontalDirectionalBlock.FACING, front).setValue(TrapDoorBlock.OPEN, true);
 	}
 
 	private BlockState hangingLantern() {
 		return Blocks.LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true);
 	}
 
-	/** Roof stair height at a given depth (front slope rises towards the ridge at lz = 5). */
-	private static int roofY(int lz) {
-		return lz <= 5 ? WALL_TOP + 1 + (lz + 1) : WALL_TOP + 1 + (DEPTH + 1 - lz);
+	/** Surface level of the site at depth lz: podium top, the two steps, or the plaza. */
+	private static int surface(int lz) {
+		return lz >= -5 ? -1 : lz == -6 ? -2 : -3;
 	}
 
 	// ---------------------------------------------------------------- parts
 
 	private void foundationAndClear() {
-		for (int lx = -HALF_W - 1; lx <= HALF_W + 1; lx++) {
-			for (int lz = -4; lz <= DEPTH + 1; lz++) {
-				for (int ly = 0; ly <= 20; ly++) {
+		for (int lx = MIN_X; lx <= MAX_X; lx++) {
+			for (int lz = MIN_Z; lz <= MAX_Z; lz++) {
+				int top = surface(lz);
+				for (int ly = top + 1; ly <= TOP_Y + 3; ly++) {
 					put(lx, ly, lz, Blocks.AIR);
 				}
-				boolean ring = Math.abs(lx) == HALF_W + 1 || lz == -4 || lz == DEPTH + 1;
-				Block base = mossy(lx, lz) ? Blocks.MOSSY_COBBLESTONE : Blocks.COBBLESTONE;
-				// fill down to solid ground (max 16 blocks)
-				for (int ly = -1; ly >= -16; ly--) {
+				// solid podium / plaza down to the ground (max 20 blocks)
+				for (int ly = top; ly >= top - 20; ly--) {
 					BlockState below = level.getBlockState(at(lx, ly, lz));
-					if (ly < -1 && !below.isAir() && !below.liquid() && !below.canBeReplaced()) {
+					if (ly < top && !below.isAir() && !below.liquid() && !below.canBeReplaced()) {
 						break;
 					}
-					put(lx, ly, lz, ly == -1 ? (ring ? Blocks.DIRT_PATH : Blocks.STONE_BRICKS) : base);
+					put(lx, ly, lz, pal.base());
 				}
 			}
 		}
 	}
 
 	private void floor() {
-		for (int lx = -HALF_W; lx <= HALF_W; lx++) {
-			for (int lz = 0; lz <= DEPTH; lz++) {
-				boolean border = Math.abs(lx) >= HALF_W - 1 || lz <= 1 || lz >= DEPTH - 1;
-				Block b = border ? Blocks.DEEPSLATE_TILES
-						: (lx == 0 && lz <= 5) ? Blocks.SPRUCE_PLANKS
-						: Math.floorMod(lx + lz, 2) == 0 ? Blocks.POLISHED_ANDESITE : Blocks.STONE_BRICKS;
+		for (int lx = -HALF_W - 1; lx <= HALF_W + 1; lx++) {
+			for (int lz = -4; lz <= DEPTH + 1; lz++) {
+				boolean inside = Math.abs(lx) < HALF_W && lz > 0 && lz < DEPTH;
+				Block b;
+				if (lz < 0) {
+					b = Math.floorMod(lx, 2) == 0 ? pal.trim() : Blocks.SMOOTH_QUARTZ; // portico
+				} else if (!inside) {
+					b = pal.base();
+				} else if (Math.abs(lx) == HALF_W - 1 || lz == 1 || lz == DEPTH - 1) {
+					b = Blocks.DEEPSLATE_TILES; // border of the trading floor
+				} else {
+					b = Math.floorMod(lx + lz, 2) == 0 ? Blocks.SMOOTH_QUARTZ : Blocks.POLISHED_DEEPSLATE; // marble checker
+				}
 				put(lx, -1, lz, b);
 			}
 		}
 	}
 
-	private boolean pillar(int lx, int lz) {
-		boolean side = Math.abs(lx) == HALF_W, frontBack = lz == 0 || lz == DEPTH;
-		return (side && (lz == 0 || lz == 5 || lz == DEPTH)) || (frontBack && (Math.abs(lx) == HALF_W || Math.abs(lx) == 3));
+	private void stairsAndPlaza() {
+		// two grand steps across the whole front, with stone cheeks
+		for (int lx = -HALF_W - 1; lx <= HALF_W + 1; lx++) {
+			put(lx, -1, -5, stairs(pal.steps(), back, Half.BOTTOM));
+			put(lx, -2, -6, stairs(pal.steps(), back, Half.BOTTOM));
+		}
+		for (int side : new int[] {-1, 1}) {
+			put(side * (HALF_W + 2), -1, -5, pal.base());
+			put(side * (HALF_W + 2), -2, -6, pal.base());
+		}
+		// plaza
+		for (int lx = MIN_X; lx <= MAX_X; lx++) {
+			for (int lz = MIN_Z; lz <= -7; lz++) {
+				put(lx, -3, lz, Math.floorMod(lx + lz, 2) == 0 ? pal.plazaA() : pal.plazaB());
+			}
+		}
+		// two small trees in planters
+		for (int side : new int[] {-1, 1}) {
+			int tx = side * 5, tz = -8;
+			put(tx, -3, tz, Blocks.GRASS_BLOCK);
+			BlockState leaves = Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true);
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dz = -1; dz <= 1; dz++) {
+					for (int ly = 0; ly <= 1; ly++) {
+						put(tx + dx, ly, tz + dz, leaves);
+					}
+				}
+			}
+			put(tx, 2, tz, leaves);
+			for (int ly = -2; ly <= 1; ly++) {
+				put(tx, ly, tz, Blocks.OAK_LOG);
+			}
+			// low planter rim
+			put(tx - 1, -2, tz, slab(Blocks.SMOOTH_STONE_SLAB, SlabType.BOTTOM));
+			put(tx + 1, -2, tz, slab(Blocks.SMOOTH_STONE_SLAB, SlabType.BOTTOM));
+		}
+	}
+
+	private boolean pilasterFront(int lx) {
+		int a = Math.abs(lx);
+		return a == 2 || a == 5 || a == HALF_W;
+	}
+
+	private boolean pilasterSide(int lz) {
+		return lz == 0 || lz == 4 || lz == 9 || lz == DEPTH;
 	}
 
 	private void walls() {
 		for (int lx = -HALF_W; lx <= HALF_W; lx++) {
 			for (int lz = 0; lz <= DEPTH; lz++) {
-				boolean side = Math.abs(lx) == HALF_W, frontBack = lz == 0 || lz == DEPTH;
-				if (!side && !frontBack) {
+				boolean side = Math.abs(lx) == HALF_W, frontWall = lz == 0, backWall = lz == DEPTH;
+				if (!side && !frontWall && !backWall) {
 					continue;
 				}
+				boolean pilaster = side ? pilasterSide(lz) : pilasterFront(lx);
 				for (int ly = 0; ly <= WALL_TOP; ly++) {
-					BlockState s;
-					if (pillar(lx, lz)) {
-						s = log(Direction.Axis.Y);
-					} else if (ly == WALL_TOP) {
-						s = log(frontBack ? right.getAxis() : back.getAxis()); // horizontal beam
-					} else if (ly == 0) {
-						s = (mossy(lx, lz) ? Blocks.MOSSY_STONE_BRICKS : Blocks.STONE_BRICKS).defaultBlockState();
-					} else if (window(lx, lz) && ly <= 2) {
-						s = Blocks.GLASS_PANE.defaultBlockState();
+					Block b;
+					if (ly == 0) {
+						b = pal.base();
+					} else if (pilaster) {
+						b = ly == WALL_TOP ? Blocks.CHISELED_QUARTZ_BLOCK : Blocks.QUARTZ_PILLAR;
+					} else if (ly == 7) {
+						b = pal.trim(); // string course
+					} else if (ly >= 2 && ly <= 6 && window(lx, lz)) {
+						b = Blocks.GLASS_PANE;
 					} else {
-						s = Blocks.CALCITE.defaultBlockState();
+						b = pal.wall();
 					}
-					put(lx, ly, lz, s);
+					put(lx, ly, lz, b);
 				}
 			}
 		}
-		// front door (spruce), facing into the building
-		BlockState door = Blocks.SPRUCE_DOOR.defaultBlockState().setValue(DoorBlock.FACING, back);
+		// the Pizarra backdrop inside the back wall
+		fill(-3, 1, DEPTH, 3, 4, DEPTH, Blocks.POLISHED_BLACKSTONE);
+
+		// the iron gate: iron door between iron-bar grilles, opened by pressure plates on both sides
+		BlockState door = Blocks.IRON_DOOR.defaultBlockState().setValue(DoorBlock.FACING, back);
 		put(0, 0, 0, door.setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER));
 		put(0, 1, 0, door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER));
-
-		// shutters and flower boxes outside the front windows, shutters on the sides
-		for (int span : new int[] {-1, 1}) {
-			int a = span * 6, c = span * 4; // window spans lx 4..6 / -6..-4
-			put(a + span, 1, -1, shutter());
-			put(a + span, 2, -1, shutter());
-			put(c - span, 1, -1, shutter());
-			put(c - span, 2, -1, shutter());
-			Block[] flowers = {Blocks.POTTED_POPPY, Blocks.POTTED_DANDELION, Blocks.POTTED_BLUE_ORCHID};
-			for (int i = 0; i < 3; i++) {
-				put(span * (4 + i), 0, -1, flowers[i]);
-			}
+		for (int lx = -1; lx <= 1; lx += 2) {
+			fill(lx, 0, 0, lx, 2, 0, Blocks.IRON_BARS);
 		}
-		// sign above the door
-		wallSign(0, 2, -1, front, "", "Edificio IOL", "Inversiones", "");
+		put(0, 2, 0, Blocks.IRON_BARS);
+		fill(-1, 3, 0, 1, 3, 0, Blocks.CHISELED_QUARTZ_BLOCK);
+		put(0, 4, 0, Blocks.GOLD_BLOCK); // keystone
+		put(0, 0, -1, Blocks.STONE_PRESSURE_PLATE);
+		put(0, 0, 1, Blocks.STONE_PRESSURE_PLATE);
+		wallSign(0, 3, -1, front, "", "Edificio IOL", "Bolsa de la aldea", "");
 	}
 
 	private static boolean window(int lx, int lz) {
+		int a = Math.abs(lx);
 		if (lz == 0) {
-			return Math.abs(lx) >= 4 && Math.abs(lx) <= 6 || Math.abs(lx) == 2;
+			return a == 3 || a == 4 || a == 6 || a == 7;
 		}
 		if (lz == DEPTH) {
-			return Math.abs(lx) >= 4 && Math.abs(lx) <= 6;
+			return a == 6; // small back windows beside the Pizarra
 		}
-		return (lz >= 2 && lz <= 3) || (lz >= 7 && lz <= 8);
+		return lz == 2 || lz == 6 || lz == 7 || lz == 11;
 	}
 
-	private void roof() {
-		BlockState plank = Blocks.DARK_OAK_PLANKS.defaultBlockState();
+	/** Six free-standing columns in front of the facade, holding the entablature. */
+	private void portico() {
+		for (int lx : new int[] {-8, -5, -2, 2, 5, 8}) {
+			put(lx, 0, -3, Blocks.QUARTZ_BRICKS);                    // base
+			fill(lx, 1, -3, lx, WALL_TOP - 2, -3, Blocks.QUARTZ_PILLAR); // shaft
+			put(lx, WALL_TOP - 1, -3, Blocks.CHISELED_QUARTZ_BLOCK);  // capital
+		}
+		// entablature (architrave + frieze) over the columns, and the portico ceiling
+		fill(-HALF_W - 1, WALL_TOP, -4, HALF_W + 1, WALL_TOP, -1, Blocks.SMOOTH_QUARTZ);
 		for (int lx = -HALF_W - 1; lx <= HALF_W + 1; lx++) {
-			for (int lz = -1; lz <= DEPTH + 1; lz++) {
-				if (lz == 5) { // ridge
-					put(lx, roofY(4), lz, plank);
-					put(lx, roofY(4) + 1, lz, slab(Blocks.DARK_OAK_SLAB, SlabType.BOTTOM));
-				} else {
-					put(lx, roofY(lz), lz, stairs(Blocks.DARK_OAK_STAIRS, lz < 5 ? back : front, Half.BOTTOM));
+			boolean overColumn = lx == -8 || lx == -5 || lx == -2 || lx == 2 || lx == 5 || lx == 8;
+			put(lx, WALL_TOP, -4, overColumn ? Blocks.CHISELED_QUARTZ_BLOCK : Blocks.QUARTZ_BRICKS);
+		}
+		put(0, WALL_TOP, -4, Blocks.GOLD_BLOCK);
+		// lanterns hanging inside the portico
+		for (int lx : new int[] {-6, 0, 6}) {
+			put(lx, WALL_TOP - 1, -2, hangingLantern());
+		}
+	}
+
+	/** Flat deck over the hall with a corbelled cornice, then a stone gable roof running front to back. */
+	private void roof() {
+		for (int lx = -HALF_W - 1; lx <= HALF_W + 1; lx++) {
+			for (int lz = -4; lz <= DEPTH + 1; lz++) {
+				put(lx, DECK, lz, lz <= 0 ? Blocks.SMOOTH_QUARTZ : pal.wall());
+			}
+		}
+		// cornice: upside-down stairs all around, bottom half against the building
+		for (int lx = -HALF_W - 2; lx <= HALF_W + 2; lx++) {
+			put(lx, DECK, -5, stairs(Blocks.SMOOTH_QUARTZ_STAIRS, back, Half.TOP));
+			put(lx, DECK, DEPTH + 2, stairs(Blocks.SMOOTH_QUARTZ_STAIRS, front, Half.TOP));
+		}
+		for (int lz = -4; lz <= DEPTH + 1; lz++) {
+			put(-HALF_W - 2, DECK, lz, stairs(Blocks.SMOOTH_QUARTZ_STAIRS, right, Half.TOP));
+			put(HALF_W + 2, DECK, lz, stairs(Blocks.SMOOTH_QUARTZ_STAIRS, left, Half.TOP));
+		}
+		// gable roof of deepslate tiles: half-width 9,7,5,3,1 on rows ly 11..15
+		for (int k = 0; HALF_W + 1 - 2 * k >= 1; k++) {
+			int hw = HALF_W + 1 - 2 * k, ly = DECK + 1 + k;
+			for (int lz = -3; lz <= DEPTH + 1; lz++) {
+				put(-hw, ly, lz, stairs(Blocks.DEEPSLATE_TILE_STAIRS, right, Half.BOTTOM));
+				put(hw, ly, lz, stairs(Blocks.DEEPSLATE_TILE_STAIRS, left, Half.BOTTOM));
+				put(-(hw - 1), ly, lz, Blocks.DEEPSLATE_TILES);
+				put(hw - 1, ly, lz, Blocks.DEEPSLATE_TILES);
+			}
+		}
+		for (int lz = -3; lz <= DEPTH + 1; lz++) { // ridge cap
+			put(0, DECK + 6, lz, slab(Blocks.DEEPSLATE_TILE_SLAB, SlabType.BOTTOM));
+		}
+	}
+
+	/** Front pediment (white quartz triangle) with the big IOL, and a plain back gable. */
+	private void pediment() {
+		for (int k = 0; HALF_W + 1 - 2 * k >= 1; k++) {
+			int hw = HALF_W + 1 - 2 * k, ly = DECK + 1 + k;
+			for (int lx = -hw; lx <= hw; lx++) {
+				boolean edge = Math.abs(lx) == hw;
+				put(lx, ly, -4, edge ? stairs(Blocks.SMOOTH_QUARTZ_STAIRS, lx < 0 ? right : left, Half.BOTTOM)
+						: Blocks.CONCRETE.purple().defaultBlockState()); // logo: purple tympanum
+				put(lx, ly, DEPTH + 1, edge ? stairs(Blocks.DEEPSLATE_TILE_STAIRS, lx < 0 ? right : left, Half.BOTTOM)
+						: pal.wall().defaultBlockState());
+			}
+		}
+		put(0, DECK + 6, -4, Blocks.EMERALD_BLOCK); // logo: emerald on the apex
+		// "IOL" in blue concrete, 3 rows tall (ly 11..13), centred on the tympanum
+		Block blue = Blocks.QUARTZ_BLOCK; // logo: white quartz letters on purple
+		String[] rows = { // top to bottom; x from -4 to 3
+				"I.OOO.L.",
+				"I.O.O.L.",
+				"I.OOO.LL"};
+		for (int r = 0; r < rows.length; r++) {
+			for (int i = 0; i < rows[r].length(); i++) {
+				if (rows[r].charAt(i) != '.') {
+					put(i - 4, DECK + 3 - r, -4, blue);
 				}
 			}
-			// upside-down stair trim under the eaves
-			put(lx, WALL_TOP, -1, stairs(Blocks.DARK_OAK_STAIRS, front, Half.TOP));
-			put(lx, WALL_TOP, DEPTH + 1, stairs(Blocks.DARK_OAK_STAIRS, back, Half.TOP));
 		}
-		// close the row between the front/back wall beams and the first roof stairs
-		for (int lx = -HALF_W + 1; lx <= HALF_W - 1; lx++) {
-			put(lx, WALL_TOP + 1, 0, Blocks.DARK_OAK_PLANKS);
-			put(lx, WALL_TOP + 1, DEPTH, Blocks.DARK_OAK_PLANKS);
+		// light-blue underline and blue banners either side of the letters
+		for (int lx = -4; lx <= 3; lx++) {
+			put(lx, DECK + 1, -5, slab(Blocks.SMOOTH_QUARTZ_SLAB, SlabType.BOTTOM));
 		}
-		// gable ends (calcite triangle with a timber post and a round-ish window)
-		for (int lx : new int[] {-HALF_W, HALF_W}) {
-			for (int lz = 0; lz <= DEPTH; lz++) {
-				int top = lz == 5 ? roofY(4) : roofY(lz); // ridge column ends under the ridge plank
-				for (int ly = WALL_TOP + 1; ly < top; ly++) {
-					boolean post = lz == 5;
-					boolean win = (lz == 4 || lz == 6) && ly == WALL_TOP + 3;
-					put(lx, ly, lz, post ? log(Direction.Axis.Y)
-							: win ? Blocks.GLASS_PANE.defaultBlockState() : Blocks.CALCITE.defaultBlockState());
+		put(-5, DECK + 1, -4, Blocks.GOLD_BLOCK);
+		put(4, DECK + 1, -4, Blocks.GOLD_BLOCK);
+		for (int lx : new int[] {-6, 6}) {
+			put(lx, DECK + 2, -5, Blocks.WALL_BANNER.purple().defaultBlockState().setValue(WallBannerBlock.FACING, front));
+		}
+	}
+
+	/** Mumbo-style night lights: redstone lamps under inverted daylight detectors switch on at dusk. */
+	private void lights() {
+		BlockState detector = Blocks.DAYLIGHT_DETECTOR.defaultBlockState().setValue(DaylightDetectorBlock.INVERTED, true);
+		// floodlights on the cornice, lighting the IOL pediment
+		for (int lx : new int[] {-8, 8}) {
+			put(lx, DECK + 1, -5, Blocks.REDSTONE_LAMP);
+			put(lx, DECK + 2, -5, detector);
+		}
+		// lamp posts: on the podium corners and on the plaza
+		for (int side : new int[] {-1, 1}) {
+			lampPost(side * 9, -4, 0);
+			lampPost(side * 9, -8, -2);
+			lampPost(side * 2, -8, -2);
+		}
+	}
+
+	private void lampPost(int lx, int lz, int groundLy) {
+		fill(lx, groundLy, lz, lx, groundLy + 1, lz, pal.post());
+		put(lx, groundLy + 2, lz, Blocks.REDSTONE_LAMP);
+		put(lx, groundLy + 3, lz, Blocks.DAYLIGHT_DETECTOR.defaultBlockState().setValue(DaylightDetectorBlock.INVERTED, true));
+	}
+
+	private void snow() {
+		BlockState snow = Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, 2);
+		for (int lx = -HALF_W - 2; lx <= HALF_W + 2; lx++) {
+			if (Math.abs(lx) > 8) { // keep the IOL underline, banners and floodlights clear
+				put(lx, DECK + 1, -5, snow);
+			}
+			put(lx, DECK + 1, DEPTH + 2, snow);
+		}
+		for (int lz = -4; lz <= DEPTH + 1; lz++) {
+			put(-HALF_W - 2, DECK + 1, lz, snow);
+			put(HALF_W + 2, DECK + 1, lz, snow);
+		}
+		for (int lx = MIN_X; lx <= MAX_X; lx++) {
+			for (int lz = MIN_Z; lz <= -7; lz++) {
+				if (level.getBlockState(at(lx, -2, lz)).isAir()) {
+					put(lx, -2, lz, snow);
 				}
 			}
 		}
 	}
 
-	private void porch() {
-		fill(-2, -1, -3, 2, -1, -1, Blocks.SPRUCE_PLANKS.defaultBlockState());
-		for (int lx = -1; lx <= 1; lx++) {
-			put(lx, -1, -4, stairs(Blocks.STONE_BRICK_STAIRS, back, Half.BOTTOM));
-		}
-		for (int lx : new int[] {-2, 2}) {
-			for (int ly = 0; ly <= 2; ly++) {
-				put(lx, ly, -3, Blocks.SPRUCE_FENCE);
+	/** Blocks were placed without shape updates; let panes, bars, walls and fences connect to their neighbours. */
+	private void connectShapes() {
+		for (int lx = MIN_X; lx <= MAX_X; lx++) {
+			for (int lz = MIN_Z; lz <= MAX_Z; lz++) {
+				for (int ly = -3; ly <= TOP_Y; ly++) {
+					BlockPos pos = at(lx, ly, lz);
+					BlockState st = level.getBlockState(pos);
+					if (st.getBlock() instanceof CrossCollisionBlock || st.getBlock() instanceof WallBlock) {
+						level.setBlock(pos, Block.updateFromNeighbourShapes(st, level, pos), FLAGS);
+					}
+				}
 			}
 		}
-		fill(-2, 3, -3, 2, 3, -1, slab(Blocks.SPRUCE_SLAB, SlabType.BOTTOM));
-		put(0, 2, -3, hangingLantern());
-		put(-2, 3, -3, Blocks.SPRUCE_PLANKS);
-		put(2, 3, -3, Blocks.SPRUCE_PLANKS);
 	}
 
 	private void interior() {
-		// hanging lanterns on chains from the ridge
-		for (int lx : new int[] {-4, 0, 4}) {
-			for (int ly = 6; ly <= roofY(4) - 1; ly++) {
-				put(lx, ly, 5, Blocks.IRON_CHAIN);
+		// columned hall: two rows of quartz columns
+		for (int lx : new int[] {-4, 4}) {
+			for (int lz : new int[] {2, 6, 10}) {
+				put(lx, 0, lz, Blocks.QUARTZ_BRICKS);
+				fill(lx, 1, lz, lx, WALL_TOP - 1, lz, Blocks.QUARTZ_PILLAR);
+				put(lx, WALL_TOP, lz, Blocks.CHISELED_QUARTZ_BLOCK);
 			}
-			put(lx, 5, 5, hangingLantern());
 		}
-		// Terminal IOL on a raised stone platform
+		// chandeliers: lanterns on chains from the ceiling
+		for (int lz : new int[] {3, 11}) {
+			fill(0, 7, lz, 0, WALL_TOP, lz, Blocks.IRON_CHAIN);
+			put(0, 6, lz, hangingLantern());
+		}
+		// red carpet from the gate to the Terminal
+		for (int lz = 2; lz <= 4; lz++) {
+			put(0, 0, lz, Blocks.CARPET.red());
+		}
+		// Terminal IOL on a raised platform
 		fill(-1, 0, 6, 1, 0, 8, slab(Blocks.STONE_BRICK_SLAB, SlabType.BOTTOM));
 		put(0, 0, 7, Blocks.LODESTONE);
 		standingSign(0, 0, 5, front, "", "Terminal IOL", "Clic derecho", "");
@@ -288,13 +470,14 @@ public final class Building {
 		for (int i = 0; i < board.length; i++) {
 			wallSign(i - 2, 2, DEPTH - 1, front, "", board[i], i == 1 ? "Precios en la" : "", i == 1 ? "Terminal" : "");
 		}
-		// library corner
+		put(0, 4, DEPTH - 1, Blocks.GOLD_BLOCK.defaultBlockState()); // crest over the board
+		// library corners
 		for (int side : new int[] {-1, 1}) {
-			fill(side * 6, 0, DEPTH - 1, side * 6, 2, DEPTH - 1, Blocks.BOOKSHELF.defaultBlockState());
-			fill(side * 5, 0, DEPTH - 1, side * 5, 1, DEPTH - 1, Blocks.BOOKSHELF.defaultBlockState());
+			fill(side * 7, 0, DEPTH - 1, side * 7, 2, DEPTH - 1, Blocks.BOOKSHELF);
+			fill(side * 6, 0, DEPTH - 1, side * 6, 1, DEPTH - 1, Blocks.BOOKSHELF);
 		}
-		put(3, 0, 8, Blocks.LECTERN.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, front));
-		put(-3, 0, 8, Blocks.POTTED_BLUE_ORCHID);
+		put(3, 0, DEPTH - 2, Blocks.LECTERN.defaultBlockState().setValue(HorizontalDirectionalBlock.FACING, front));
+		put(-3, 0, DEPTH - 2, Blocks.POTTED_BLUE_ORCHID);
 	}
 
 	/**
@@ -349,10 +532,10 @@ public final class Building {
 	}
 
 	private void villagers() {
-		stall(-5, 3, Blocks.BLAST_FURNACE, VillagerProfession.ARMORER, "Herrero");
-		stall(5, 3, Blocks.CARTOGRAPHY_TABLE, VillagerProfession.CARTOGRAPHER, "Cartógrafo");
-		stall(-5, 7, Blocks.BREWING_STAND, VillagerProfession.CLERIC, "Clérigo");
-		stall(5, 7, Blocks.BARREL, VillagerProfession.NITWIT, "Aldeano tonto");
+		stall(-6, 4, Blocks.BLAST_FURNACE, VillagerProfession.ARMORER, "Herrero");
+		stall(6, 4, Blocks.CARTOGRAPHY_TABLE, VillagerProfession.CARTOGRAPHER, "Cartógrafo");
+		stall(-6, 8, Blocks.BREWING_STAND, VillagerProfession.CLERIC, "Clérigo");
+		stall(6, 8, Blocks.BARREL, VillagerProfession.NITWIT, "Aldeano tonto");
 	}
 
 	private void stall(int lx, int lz, Block job, ResourceKey<VillagerProfession> profession, String name) {

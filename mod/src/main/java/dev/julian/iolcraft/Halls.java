@@ -56,7 +56,7 @@ public final class Halls {
 				continue;
 			}
 			// Only bells of WORLD-GENERATED villages count (a player-placed bell never triggers a build).
-			if (!level.structureManager().getStructureWithPieceAt(bell.get(), StructureTags.VILLAGE).getPieces().isEmpty() == false) {
+			if (level.structureManager().getStructureWithPieceAt(bell.get(), StructureTags.VILLAGE).getPieces().isEmpty()) {
 				NO_SITE.put(bell.get(), server.getTickCount() + RETRY_TICKS * 10);
 				continue;
 			}
@@ -96,8 +96,8 @@ public final class Halls {
 		int bestDist = 0;
 		for (Direction away : Direction.Plane.HORIZONTAL) {
 			Direction side = away.getClockWise();
-			for (int dist = 14; dist <= 34; dist += 4) {
-				for (int shift : new int[] {0, -6, 6, -12, 12}) {
+			for (int dist = 18; dist <= 42; dist += 4) { // the plaza reaches 9 blocks towards the bell
+				for (int shift : new int[] {0, -8, 8, -16, 16}) {
 					BlockPos front = bell.relative(away, dist).relative(side, shift); // front-center of the hall
 					Site s = evaluate(level, front, away.getOpposite());              // door faces the bell
 					if (s != null && (best == null || s.roughness < best.roughness
@@ -131,8 +131,8 @@ public final class Halls {
 		int min = Integer.MAX_VALUE, max = Integer.MIN_VALUE;
 		long sum = 0;
 		int n = 0;
-		for (int lx = -8; lx <= 8; lx += 2) {
-			for (int lz = -4; lz <= 11; lz += 3) {
+		for (int lx = Building.MIN_X; lx <= Building.MAX_X; lx += 2) {
+			for (int lz = Building.MIN_Z; lz <= Building.MAX_Z; lz += 3) {
 				BlockPos col = frontCenter.relative(right, lx).relative(back, lz);
 				if (!level.hasChunkAt(col)) {
 					return null;
@@ -148,16 +148,17 @@ public final class Halls {
 				n++;
 			}
 		}
-		if (max - min > 3) {
+		if (max - min > 4) { // the podium and plaza absorb small slopes
 			return null;
 		}
 		int floorY = (int) Math.round((double) sum / n);
 		// Scan the FULL volume the build clears or fills: reject the site if anything is a block entity
 		// (chests, furnaces...) or not natural terrain/vegetation, so a hall never destroys player builds.
-		for (int lx = -Building.HALF_W - 2; lx <= Building.HALF_W + 2; lx++) {
-			for (int lz = -5; lz <= Building.DEPTH + 2; lz++) {
+		int originY = floorY + Building.PODIUM; // hall floor; the plaza sits at ground level
+		for (int lx = Building.MIN_X - 1; lx <= Building.MAX_X + 1; lx++) {
+			for (int lz = Building.MIN_Z - 1; lz <= Building.MAX_Z + 1; lz++) {
 				BlockPos col = frontCenter.relative(right, lx).relative(back, lz);
-				for (int y = min - 1; y <= floorY + 13; y++) {
+				for (int y = min - 1; y <= originY + Building.TOP_Y + 3; y++) {
 					BlockPos pos = new BlockPos(col.getX(), y, col.getZ());
 					BlockState st = level.getBlockState(pos);
 					if (st.isAir()) {
@@ -169,7 +170,7 @@ public final class Halls {
 				}
 			}
 		}
-		BlockPos origin = new BlockPos(frontCenter.getX(), floorY, frontCenter.getZ());
+		BlockPos origin = new BlockPos(frontCenter.getX(), originY, frontCenter.getZ());
 		return new Site(origin, front, max - min);
 	}
 
