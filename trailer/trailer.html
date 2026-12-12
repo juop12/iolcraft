@@ -1,0 +1,1435 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>IOL Craft Trailer Renderer</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+  canvas { display: block; width: 1920px; height: 1080px; }
+</style>
+</head>
+<body>
+<canvas id="stage" width="1920" height="1080"></canvas>
+<script>
+const W = 1920, H = 1080;
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+
+// Offscreen canvas for pixelation effect (0:06 - 0:09)
+const off = document.createElement('canvas');
+off.width = W; off.height = H;
+const octx = off.getContext('2d');
+const pix = document.createElement('canvas');
+const pctx = pix.getContext('2d');
+
+// Fonts (system crisp + pixel-inspired monospace)
+const SANS = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif';
+const MONO = '"SF Mono", "Menlo", "Monaco", "Courier New", monospace';
+const MC_FONT = '"SF Mono", "Menlo", "Courier New", monospace';
+
+// Load all assets
+const ASSETS = {
+  logo_iolcraft: 'assets/iolcraft-logo.jpg',
+  logo_latverians: 'assets/latverians-logo.jpg',
+  building_day: 'assets/scene_building_day.jpg',
+  interior_hall: 'assets/scene_interior_hall.jpg',
+  armorer: 'assets/scene_armorer.jpg',
+  cleric: 'assets/scene_cleric.jpg',
+  nitwit: 'assets/scene_nitwit.jpg',
+  vault: 'assets/scene_vault.jpg',
+  building_night: 'assets/scene_building_night.jpg',
+  monument: 'assets/scene_monument.jpg',
+};
+const IMGS = {};
+window.__ready = Promise.all(Object.entries(ASSETS).map(([k, src]) => new Promise((res, rej) => {
+  const img = new Image();
+  img.onload = () => { IMGS[k] = img; res(); };
+  img.onerror = rej;
+  img.src = src;
+})));
+
+// Exact VO subtitles synced to audio/timeline.json
+const SUBTITLES = [
+  { start: 0.10, end: 5.92, text: 'Acciones, CEDEARs, bonos, fondos. Invertir con IOL es simple.', light: true },
+  { start: 6.15, end: 8.95, text: '¿Y si llevaras tus inversiones de IOL… a Minecraft?', light: false },
+  { start: 12.55, end: 15.65, text: 'Ahora, en cada aldea, hay un Edificio IOL.', light: false },
+  { start: 22.25, end: 24.65, text: 'Comprá en la Terminal, al precio de mercado.', light: false },
+  { start: 28.35, end: 32.85, text: 'O aprovechá las ofertas de los aldeanos: agentes de IA conectados al MCP de IOL.', light: false },
+  { start: 42.25, end: 44.10, text: 'Armá tu cartera y subí de nivel.', light: false },
+  { start: 51.15, end: 54.80, text: 'IOL Craft. Tus inversiones, en tu mundo.', light: false },
+];
+
+// Helpers
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const easeOut = t => 1 - Math.pow(1 - clamp(t), 3);
+const easeInOut = t => { t = clamp(t); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+const easeBack = t => { t = clamp(t); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+
+function rr(c, x, y, w, h, r) {
+  c.beginPath();
+  c.roundRect(x, y, w, h, r);
+}
+
+function drawCover(c, img, scale = 1.0, panX = 0, panY = 0, alpha = 1.0) {
+  c.save();
+  c.globalAlpha = alpha;
+  const ir = img.width / img.height;
+  const cr = W / H;
+  let dw, dh;
+  if (ir > cr) { dh = H * scale; dw = dh * ir; }
+  else { dw = W * scale; dh = dw / ir; }
+  const dx = (W - dw) / 2 + panX;
+  const dy = (H - dh) / 2 + panY;
+  c.drawImage(img, dx, dy, dw, dh);
+  c.restore();
+}
+
+function drawContain(c, img, cx, cy, maxW, maxH, scale = 1.0, alpha = 1.0, blendMode = null) {
+  c.save();
+  c.globalAlpha = alpha;
+  if (blendMode) c.globalCompositeOperation = blendMode;
+  const s = Math.min(maxW / img.width, maxH / img.height) * scale;
+  const dw = img.width * s, dh = img.height * s;
+  c.drawImage(img, cx - dw / 2, cy - dh / 2, dw, dh);
+  c.restore();
+}
+
+function drawVignette(c, strength = 0.45) {
+  const g = c.createRadialGradient(W / 2, H / 2, H * 0.28, W / 2, H / 2, W * 0.65);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(1, `rgba(0,0,0,${strength})`);
+  c.fillStyle = g;
+  c.fillRect(0, 0, W, H);
+}
+
+function drawParticles(c, t, count, color, seed = 1, area = { x: 0, y: 0, w: W, h: H }, size = 6) {
+  c.save();
+  for (let i = 0; i < count; i++) {
+    const r1 = Math.sin(i * 127.1 + seed * 311.7) * 43758.5453;
+    const f1 = r1 - Math.floor(r1);
+    const r2 = Math.sin(i * 269.5 + seed * 183.3) * 43758.5453;
+    const f2 = r2 - Math.floor(r2);
+    const r3 = Math.sin(i * 419.2 + seed * 97.1) * 43758.5453;
+    const f3 = r3 - Math.floor(r3);
+    const px = area.x + ((f1 + t * (0.02 + f3 * 0.03) * (i % 2 ? 1 : -1)) % 1 + 1) % 1 * area.w;
+    const py = area.y + ((f2 - t * (0.04 + f3 * 0.06)) % 1 + 1) % 1 * area.h;
+    const a = 0.25 + 0.55 * Math.abs(Math.sin(t * 2.5 + i));
+    const sz = size * (0.6 + f3 * 0.9);
+    c.fillStyle = color.replace('ALPHA', a.toFixed(2));
+    c.fillRect(Math.round(px), Math.round(py), Math.round(sz), Math.round(sz));
+  }
+  c.restore();
+}
+
+// =========================================================================
+// MINECRAFT PIXEL-ART ICON PAINTERS (crisp vector-pixel icons)
+// =========================================================================
+function drawEmeraldIcon(c, x, y, s) {
+  c.save();
+  c.translate(x, y);
+  const p = s / 16;
+  const rect = (gx, gy, gw, gh, col) => { c.fillStyle = col; c.fillRect(gx * p, gy * p, gw * p, gh * p); };
+  rect(5, 1, 6, 14, '#0B4F24');
+  rect(3, 3, 10, 10, '#0B4F24');
+  rect(2, 5, 12, 6, '#0B4F24');
+  rect(5, 2, 6, 12, '#17DD62');
+  rect(4, 3, 8, 10, '#17DD62');
+  rect(3, 5, 10, 6, '#17DD62');
+  rect(6, 3, 4, 10, '#4AF58A');
+  rect(5, 5, 6, 6, '#4AF58A');
+  rect(6, 4, 2, 4, '#C2FFDA');
+  rect(9, 8, 2, 4, '#0FA847');
+  c.restore();
+}
+
+function drawIngotIcon(c, x, y, s, main, hi, dark) {
+  c.save(); c.translate(x, y);
+  const p = s / 16;
+  const r = (gx, gy, gw, gh, col) => { c.fillStyle = col; c.fillRect(gx * p, gy * p, gw * p, gh * p); };
+  r(2, 6, 12, 7, dark);
+  r(4, 4, 10, 6, dark);
+  r(3, 6, 10, 5, main);
+  r(5, 5, 8, 4, hi);
+  r(6, 6, 4, 2, '#FFF8DC');
+  c.restore();
+}
+
+function drawPaperIcon(c, x, y, s, borderCol = '#FFFFFF', accent = '#D1D5DB') {
+  c.save(); c.translate(x, y);
+  const p = s / 16;
+  const r = (gx, gy, gw, gh, col) => { c.fillStyle = col; c.fillRect(gx * p, gy * p, gw * p, gh * p); };
+  r(2, 1, 12, 14, borderCol);
+  r(3, 2, 10, 12, '#F4F4F0');
+  r(5, 4, 6, 1.5, accent);
+  r(5, 7, 6, 1.5, '#9CA3AF');
+  r(5, 10, 4, 1.5, '#9CA3AF');
+  r(10, 10, 2, 2, borderCol);
+  c.restore();
+}
+
+function drawWheatIcon(c, x, y, s) {
+  c.save(); c.translate(x, y);
+  const p = s / 16;
+  const r = (gx, gy, gw, gh, col) => { c.fillStyle = col; c.fillRect(gx * p, gy * p, gw * p, gh * p); };
+  r(3, 11, 2, 3, '#7C5A1E'); r(5, 9, 2, 3, '#B5892A');
+  r(7, 6, 3, 4, '#E3B94B'); r(9, 3, 4, 4, '#F5D56E');
+  r(5, 4, 3, 3, '#D8A93A'); r(10, 7, 3, 3, '#C7962E');
+  c.restore();
+}
+
+function drawClockIcon(c, x, y, s) {
+  c.save(); c.translate(x, y);
+  const cx = s / 2, cy = s / 2;
+  c.fillStyle = '#D99B16'; c.beginPath(); c.arc(cx, cy, s * 0.42, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#FFE066'; c.beginPath(); c.arc(cx, cy, s * 0.34, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#1E3A8A'; c.beginPath(); c.arc(cx, cy, s * 0.25, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#FACC15'; c.fillRect(cx - s * 0.04, cy - s * 0.20, s * 0.08, s * 0.20);
+  c.fillStyle = '#FFFFFF'; c.fillRect(cx, cy - s * 0.04, s * 0.16, s * 0.07);
+  c.restore();
+}
+
+function drawBarrierIcon(c, x, y, s) {
+  c.save(); c.translate(x, y);
+  c.strokeStyle = '#EF4444'; c.lineWidth = s * 0.16;
+  c.beginPath(); c.arc(s / 2, s / 2, s * 0.36, 0, Math.PI * 2); c.stroke();
+  c.beginPath(); c.moveTo(s * 0.24, s * 0.24); c.lineTo(s * 0.76, s * 0.76); c.stroke();
+  c.restore();
+}
+
+function drawBookIcon(c, x, y, s) {
+  c.save(); c.translate(x, y);
+  const p = s / 16;
+  const r = (gx, gy, gw, gh, col) => { c.fillStyle = col; c.fillRect(gx * p, gy * p, gw * p, gh * p); };
+  r(2, 2, 12, 12, '#6B3E26');
+  r(3, 3, 10, 10, '#8B5233');
+  r(11, 3, 2, 10, '#EFE6D5');
+  r(5, 5, 5, 2, '#F59E0B');
+  c.restore();
+}
+
+function drawShieldIcon(c, x, y, s) {
+  c.save(); c.translate(x, y);
+  const p = s / 16;
+  c.fillStyle = '#78350F'; c.fillRect(2 * p, 1 * p, 12 * p, 14 * p);
+  c.fillStyle = '#DC2626'; c.fillRect(3.5 * p, 2.5 * p, 9 * p, 11 * p);
+  c.fillStyle = '#D1D5DB';
+  c.fillRect(2 * p, 1 * p, 12 * p, 2 * p);
+  c.fillRect(2 * p, 13 * p, 12 * p, 2 * p);
+  c.fillRect(2 * p, 1 * p, 2 * p, 14 * p);
+  c.fillRect(12 * p, 1 * p, 2 * p, 14 * p);
+  c.fillStyle = '#FCA5A5'; c.fillRect(5 * p, 4 * p, 3 * p, 5 * p);
+  c.restore();
+}
+
+function drawGoldenAppleIcon(c, x, y, s) {
+  c.save(); c.translate(x, y);
+  const p = s / 16;
+  c.fillStyle = '#78350F'; c.fillRect(7 * p, 1 * p, 2 * p, 3 * p);
+  c.fillStyle = '#B45309'; c.fillRect(3 * p, 4 * p, 10 * p, 10 * p);
+  c.fillStyle = '#F59E0B'; c.fillRect(4 * p, 4 * p, 8 * p, 9 * p);
+  c.fillStyle = '#FDE047'; c.fillRect(5 * p, 5 * p, 6 * p, 6 * p);
+  c.fillStyle = '#FEF9C3'; c.fillRect(5.5 * p, 5.5 * p, 2.5 * p, 2.5 * p);
+  c.restore();
+}
+
+function drawCursor(c, x, y, clicking = false) {
+  c.save();
+  c.translate(x, y);
+  const sc = clicking ? 0.88 : 1.0;
+  c.scale(sc, sc);
+  c.fillStyle = '#000';
+  c.beginPath();
+  c.moveTo(0, 0); c.lineTo(0, 34); c.lineTo(9, 26); c.lineTo(16, 38); c.lineTo(21, 35); c.lineTo(14, 23); c.lineTo(25, 23);
+  c.closePath();
+  c.fill();
+  c.fillStyle = '#FFF';
+  c.beginPath();
+  c.moveTo(2, 4); c.lineTo(2, 29); c.lineTo(9, 22); c.lineTo(15, 34); c.lineTo(18, 32); c.lineTo(12, 20); c.lineTo(21, 20);
+  c.closePath();
+  c.fill();
+  if (clicking) {
+    c.strokeStyle = 'rgba(255,255,255,0.85)';
+    c.lineWidth = 3;
+    c.beginPath(); c.arc(4, 4, 20, 0, Math.PI * 2); c.stroke();
+  }
+  c.restore();
+}
+
+// Authentic Minecraft 9x3 Chest GUI panel
+function drawMcChestFrame(c, x, y, w, h, title) {
+  c.save();
+  // Outer black outline + Minecraft beveled gray box
+  c.fillStyle = '#000000'; c.fillRect(x - 4, y - 4, w + 8, h + 8);
+  c.fillStyle = '#C6C6C6'; c.fillRect(x, y, w, h);
+  c.fillStyle = '#FFFFFF'; c.fillRect(x, y, w, 5); c.fillRect(x, y, 5, h);
+  c.fillStyle = '#555555'; c.fillRect(x, y + h - 5, w, 5); c.fillRect(x + w - 5, y, 5, h);
+  c.fillStyle = '#3F3F3F';
+  c.font = `700 26px ${MC_FONT}`;
+  c.fillText(title, x + 26, y + 38);
+  c.restore();
+}
+
+function drawMcSlot(c, x, y, size, highlighted = false) {
+  c.save();
+  c.fillStyle = '#373737'; c.fillRect(x, y, size, size);
+  c.fillStyle = '#FFFFFF'; c.fillRect(x + 2, y + 2, size - 2, size - 2);
+  c.fillStyle = highlighted ? '#A8A8A8' : '#8B8B8B';
+  c.fillRect(x + 2, y + 2, size - 4, size - 4);
+  if (highlighted) {
+    c.strokeStyle = '#FFFF55';
+    c.lineWidth = 3;
+    c.strokeRect(x + 1, y + 1, size - 2, size - 2);
+  }
+  c.restore();
+}
+
+function drawMcTooltip(c, x, y, lines) {
+  c.save();
+  c.font = `700 22px ${MC_FONT}`;
+  let maxW = 0;
+  for (const l of lines) {
+    c.font = `${l.bold ? '700' : '500'} ${l.size || 21}px ${MC_FONT}`;
+    maxW = Math.max(maxW, c.measureText(l.text).width);
+  }
+  const padX = 20, padY = 14, lh = 29;
+  const bw = maxW + padX * 2;
+  const bh = lines.length * lh + padY * 2;
+  // Classic Minecraft dark purple tooltip box
+  c.fillStyle = 'rgba(16, 0, 16, 0.94)';
+  rr(c, x, y, bw, bh, 4); c.fill();
+  const bg = c.createLinearGradient(x, y, x, y + bh);
+  bg.addColorStop(0, '#5000FF');
+  bg.addColorStop(1, '#28007F');
+  c.strokeStyle = bg;
+  c.lineWidth = 4;
+  rr(c, x + 3, y + 3, bw - 6, bh - 6, 3); c.stroke();
+  let cy = y + padY + 20;
+  for (const l of lines) {
+    c.font = `${l.bold ? '700' : '500'} ${l.size || 21}px ${MC_FONT}`;
+    c.fillStyle = '#000';
+    c.fillText(l.text, x + padX + 2, cy + 2);
+    c.fillStyle = l.color || '#AAAAAA';
+    c.fillText(l.text, x + padX, cy);
+    cy += lh;
+  }
+  c.restore();
+}
+
+function drawNameTag(c, cx, cy, text, color = '#55FF55', scale = 1.0) {
+  c.save();
+  c.translate(cx, cy);
+  c.scale(scale, scale);
+  c.font = `700 30px ${MC_FONT}`;
+  const tw = c.measureText(text).width;
+  const pw = tw + 34, ph = 50;
+  c.fillStyle = 'rgba(0, 0, 0, 0.62)';
+  c.fillRect(-pw / 2, -ph / 2, pw, ph);
+  c.fillStyle = '#000';
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(text, 2, 2);
+  c.fillStyle = color;
+  c.fillText(text, 0, 0);
+  c.restore();
+}
+
+function drawMcChat(c, y, prefix, prefixCol, msg, msgCol = '#55FF55', alpha = 1.0) {
+  c.save();
+  c.globalAlpha = alpha;
+  c.font = `700 24px ${MC_FONT}`;
+  const w1 = c.measureText(prefix).width;
+  const w2 = c.measureText(msg).width;
+  const bw = w1 + w2 + 34;
+  c.fillStyle = 'rgba(0, 0, 0, 0.68)';
+  c.fillRect(46, y, bw, 44);
+  c.fillStyle = prefixCol;
+  c.fillText(prefix, 62, y + 30);
+  c.fillStyle = msgCol;
+  c.fillText(msg, 62 + w1, y + 30);
+  c.restore();
+}
+
+function drawHotbar(c, y, items, selectedIdx = 0) {
+  const slotS = 72, totalW = slotS * 9 + 12;
+  const x0 = (W - totalW) / 2;
+  c.save();
+  c.fillStyle = 'rgba(20, 20, 20, 0.85)';
+  c.fillRect(x0, y, totalW, slotS + 12);
+  c.strokeStyle = '#555'; c.lineWidth = 3;
+  c.strokeRect(x0, y, totalW, slotS + 12);
+  for (let i = 0; i < 9; i++) {
+    const sx = x0 + 6 + i * slotS, sy = y + 6;
+    drawMcSlot(c, sx + 2, sy + 2, slotS - 4, i === selectedIdx);
+    const it = items[i];
+    if (it) {
+      if (it.type === 'emerald') drawEmeraldIcon(c, sx + 10, sy + 10, slotS - 20);
+      if (it.type === 'cert_gold') drawPaperIcon(c, sx + 10, sy + 10, slotS - 20, '#F59E0B', '#D97706');
+      if (it.type === 'cert_white') drawPaperIcon(c, sx + 10, sy + 10, slotS - 20, '#FFFFFF', '#64748B');
+      if (it.type === 'cert_aqua') drawPaperIcon(c, sx + 10, sy + 10, slotS - 20, '#38BDF8', '#0284C7');
+      if (it.type === 'cert_green') drawPaperIcon(c, sx + 10, sy + 10, slotS - 20, '#22C55E', '#15803D');
+      if (it.count) {
+        c.font = `700 20px ${MC_FONT}`;
+        c.textAlign = 'right';
+        c.fillStyle = '#000'; c.fillText(String(it.count), sx + slotS - 7, sy + slotS - 8);
+        c.fillStyle = '#FFF'; c.fillText(String(it.count), sx + slotS - 9, sy + slotS - 10);
+        c.textAlign = 'left';
+      }
+    }
+  }
+  c.restore();
+}
+
+// Punchy top/center on-screen kinetic headline (<= 8 words)
+function drawBannerText(c, text, y = 104, alpha = 1.0, accent = '#A855F7', scale = 1.0) {
+  c.save();
+  c.globalAlpha = alpha;
+  c.translate(W / 2, y);
+  c.scale(scale, scale);
+  c.font = `800 44px ${SANS}`;
+  const tw = c.measureText(text).width;
+  const bw = tw + 68, bh = 74;
+  c.fillStyle = 'rgba(10, 12, 22, 0.82)';
+  rr(c, -bw / 2, -bh / 2, bw, bh, 18); c.fill();
+  c.strokeStyle = accent;
+  c.lineWidth = 3;
+  rr(c, -bw / 2, -bh / 2, bw, bh, 18); c.stroke();
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillStyle = '#FFFFFF';
+  c.fillText(text, 0, 2);
+  c.restore();
+}
+
+// =========================================================================
+// SCENE 1 (0.0 - 6.0s): CLEAN BROKER PROMO (ZERO MINECRAFT!)
+// =========================================================================
+const CANDLES = [
+  { o: 30, c: 38, lo: 26, hi: 42 }, { o: 38, c: 35, lo: 32, hi: 41 }, { o: 35, c: 44, lo: 34, hi: 48 },
+  { o: 44, c: 49, lo: 41, hi: 52 }, { o: 49, c: 46, lo: 43, hi: 53 }, { o: 46, c: 56, lo: 45, hi: 60 },
+  { o: 56, c: 63, lo: 53, hi: 66 }, { o: 63, c: 59, lo: 56, hi: 67 }, { o: 59, c: 69, lo: 58, hi: 73 },
+  { o: 69, c: 76, lo: 66, hi: 80 }, { o: 76, c: 73, lo: 70, hi: 79 }, { o: 73, c: 84, lo: 72, hi: 88 },
+  { o: 84, c: 92, lo: 81, hi: 96 },
+];
+
+function drawPromoDashboard(c, t) {
+  // Clean light fintech canvas
+  const bg = c.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#F8F9FE');
+  bg.addColorStop(1, '#EDE9FE');
+  c.fillStyle = bg;
+  c.fillRect(0, 0, W, H);
+
+  // Subtle decorative soft purple/emerald orbs
+  const orb1 = c.createRadialGradient(260, 180, 10, 260, 180, 420);
+  orb1.addColorStop(0, 'rgba(108, 43, 217, 0.10)'); orb1.addColorStop(1, 'rgba(108, 43, 217, 0)');
+  c.fillStyle = orb1; c.fillRect(0, 0, W, H);
+  const orb2 = c.createRadialGradient(1680, 860, 10, 1680, 860, 460);
+  orb2.addColorStop(0, 'rgba(16, 185, 129, 0.12)'); orb2.addColorStop(1, 'rgba(16, 185, 129, 0)');
+  c.fillStyle = orb2; c.fillRect(0, 0, W, H);
+
+  // Header bar
+  c.fillStyle = '#FFFFFF';
+  rr(c, 72, 52, W - 144, 86, 20); c.fill();
+  c.strokeStyle = '#E5E7EB'; c.lineWidth = 2; rr(c, 72, 52, W - 144, 86, 20); c.stroke();
+
+  // Brand badge (clean broker typography, NOT Minecraft)
+  c.fillStyle = '#6C2BD9';
+  rr(c, 100, 71, 88, 48, 12); c.fill();
+  c.fillStyle = '#FFFFFF'; c.font = `900 28px ${SANS}`; c.textAlign = 'center';
+  c.fillText('IOL', 144, 105);
+  c.textAlign = 'left';
+  c.fillStyle = '#111827'; c.font = `700 26px ${SANS}`;
+  c.fillText('Simulador HackaIOL 2026', 208, 104);
+
+  // Live pill
+  c.fillStyle = '#ECFDF5'; rr(c, 1510, 74, 300, 42, 21); c.fill();
+  c.fillStyle = '#10B981'; c.beginPath(); c.arc(1538, 95, 7, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#065F46'; c.font = `700 18px ${SANS}`;
+  c.fillText('MERCADO ARG · SIMULADOR', 1556, 102);
+
+  // Ticker strip (4 instrument types)
+  const tickers = [
+    { type: 'CEDEAR', sym: 'AAPL', px: '$29.800', chg: '+1,8%', col: '#D97706', bg: '#FEF3C7' },
+    { type: 'ACCIÓN', sym: 'YPFD', px: '$31.800', chg: '+2,4%', col: '#4F46E5', bg: '#E0E7FF' },
+    { type: 'BONO', sym: 'AL30', px: '$89.000', chg: '+0,9%', col: '#0284C7', bg: '#E0F2FE' },
+    { type: 'FCI', sym: 'PRCPPEB', px: '$10.000', chg: '+0,4%', col: '#059669', bg: '#D1FAE5' },
+  ];
+  tickers.forEach((tk, idx) => {
+    const prog = easeOut((t - idx * 0.25) / 0.6);
+    const tx = 72 + idx * 452;
+    const ty = 166 + (1 - prog) * 26;
+    c.save(); c.globalAlpha = prog;
+    c.fillStyle = '#FFFFFF'; rr(c, tx, ty, 424, 118, 18); c.fill();
+    c.strokeStyle = '#E5E7EB'; c.lineWidth = 2; rr(c, tx, ty, 424, 118, 18); c.stroke();
+    c.fillStyle = tk.bg; rr(c, tx + 22, ty + 20, 104, 30, 8); c.fill();
+    c.fillStyle = tk.col; c.font = `800 15px ${SANS}`; c.fillText(tk.type, tx + 34, ty + 40);
+    c.fillStyle = '#111827'; c.font = `800 32px ${SANS}`; c.fillText(tk.sym, tx + 22, ty + 94);
+    c.textAlign = 'right';
+    c.fillStyle = '#111827'; c.font = `700 28px ${SANS}`; c.fillText(tk.px, tx + 400, ty + 62);
+    c.fillStyle = '#10B981'; c.font = `800 22px ${SANS}`; c.fillText(tk.chg, tx + 400, ty + 96);
+    c.textAlign = 'left';
+    c.restore();
+  });
+
+  // Left main card: Smooth Candlestick Chart (with soft fintech shadow)
+  const cx = 72, cy = 314, cw = 1140, ch = 626;
+  c.save();
+  c.shadowColor = 'rgba(108, 43, 217, 0.08)'; c.shadowBlur = 32; c.shadowOffsetY = 12;
+  c.fillStyle = '#FFFFFF'; rr(c, cx, cy, cw, ch, 24); c.fill();
+  c.restore();
+  c.strokeStyle = '#E5E7EB'; c.lineWidth = 2; rr(c, cx, cy, cw, ch, 24); c.stroke();
+  c.fillStyle = '#111827'; c.font = `800 30px ${SANS}`; c.fillText('Evolución de mercado · BCBA', cx + 36, cy + 56);
+  c.fillStyle = '#6B7280'; c.font = `500 20px ${SANS}`; c.fillText('Conectado a IOL · Simulador oficial HackaIOL', cx + 36, cy + 88);
+
+  // Gridlines
+  const gx0 = cx + 56, gy0 = cy + 126, gw = cw - 112, gh = ch - 180;
+  c.strokeStyle = '#F3F4F6'; c.lineWidth = 2;
+  for (let i = 0; i <= 4; i++) {
+    const yy = gy0 + (gh / 4) * i;
+    c.beginPath(); c.moveTo(gx0, yy); c.lineTo(gx0 + gw, yy); c.stroke();
+  }
+
+  // Animated area glow under close line
+  const revealCount = clamp(t / 4.2, 0.08, 1.0) * CANDLES.length;
+  const stepX = gw / CANDLES.length;
+  c.save();
+  c.beginPath();
+  for (let i = 0; i < Math.ceil(revealCount); i++) {
+    const d = CANDLES[i];
+    const px = gx0 + (i + 0.5) * stepX;
+    const py = gy0 + gh * (1 - d.c / 100);
+    if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
+  }
+  const lastI = Math.min(CANDLES.length - 1, Math.ceil(revealCount) - 1);
+  c.lineTo(gx0 + (lastI + 0.5) * stepX, gy0 + gh);
+  c.lineTo(gx0 + 0.5 * stepX, gy0 + gh);
+  c.closePath();
+  const ag = c.createLinearGradient(0, gy0, 0, gy0 + gh);
+  ag.addColorStop(0, 'rgba(108, 43, 217, 0.16)');
+  ag.addColorStop(1, 'rgba(108, 43, 217, 0.0)');
+  c.fillStyle = ag; c.fill();
+  c.restore();
+
+  // Candlesticks
+  for (let i = 0; i < CANDLES.length; i++) {
+    const localP = easeOut(revealCount - i);
+    if (localP <= 0) continue;
+    const d = CANDLES[i];
+    const up = d.c >= d.o;
+    const col = up ? '#10B981' : '#EF4444';
+    const px = gx0 + (i + 0.5) * stepX;
+    const yHi = gy0 + gh * (1 - d.hi / 100);
+    const yLo = gy0 + gh * (1 - d.lo / 100);
+    const yTop = gy0 + gh * (1 - Math.max(d.o, d.c) / 100);
+    const yBot = gy0 + gh * (1 - Math.min(d.o, d.c) / 100);
+    const bh = Math.max(10, (yBot - yTop) * localP);
+    c.strokeStyle = col; c.lineWidth = 4;
+    c.beginPath(); c.moveTo(px, yHi); c.lineTo(px, yLo); c.stroke();
+    c.fillStyle = col;
+    rr(c, px - 18, yBot - bh, 36, bh, 6); c.fill();
+  }
+
+    // Glowing purple moving-average curve across candle closes
+    c.save();
+    c.strokeStyle = '#7C3AED'; c.lineWidth = 4;
+    c.shadowColor = 'rgba(124, 58, 237, 0.45)'; c.shadowBlur = 12;
+    c.beginPath();
+    for (let i = 0; i < Math.ceil(revealCount); i++) {
+      const d = CANDLES[i];
+      const px = gx0 + (i + 0.5) * stepX;
+      const py = gy0 + gh * (1 - d.c / 100);
+      if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
+    }
+    c.stroke();
+    c.restore();
+
+  // Right card: Portfolio assembling
+  const rx = 1244, ry = 314, rw = 604, rh = 626;
+  c.save();
+  c.shadowColor = 'rgba(108, 43, 217, 0.08)'; c.shadowBlur = 32; c.shadowOffsetY = 12;
+  c.fillStyle = '#FFFFFF'; rr(c, rx, ry, rw, rh, 24); c.fill();
+  c.restore();
+  c.strokeStyle = '#E5E7EB'; c.lineWidth = 2; rr(c, rx, ry, rw, rh, 24); c.stroke();
+  c.fillStyle = '#111827'; c.font = `800 30px ${SANS}`; c.fillText('Tu Cartera', rx + 36, ry + 56);
+  c.fillStyle = '#6B7280'; c.font = `500 20px ${SANS}`; c.fillText('Cuenta simulador HackaIOL', rx + 36, ry + 88);
+
+  // Balance box
+  const bal = Math.round(lerp(9400000, 10000000, easeOut(t / 3.0)));
+  c.fillStyle = '#F5F3FF'; rr(c, rx + 36, ry + 114, rw - 72, 114, 16); c.fill();
+  c.fillStyle = '#6C2BD9'; c.font = `700 18px ${SANS}`; c.fillText('SALDO DISPONIBLE (ARS)', rx + 60, ry + 148);
+  c.fillStyle = '#111827'; c.font = `900 44px ${SANS}`; c.fillText('$ ' + bal.toLocaleString('es-AR'), rx + 60, ry + 202);
+
+  // Portfolio allocation bars
+  const alloc = [
+    { name: 'CEDEARs · Apple / MSFT', pct: 0.35, col: '#F59E0B' },
+    { name: 'Acciones · YPF / Galicia', pct: 0.30, col: '#6C2BD9' },
+    { name: 'Bonos · Bonar AL30', pct: 0.20, col: '#0284C7' },
+    { name: 'FCI · Premier Corto Plazo', pct: 0.15, col: '#10B981' },
+  ];
+  alloc.forEach((a, i) => {
+    const p = easeOut((t - 1.0 - i * 0.45) / 0.8);
+    const ay = ry + 266 + i * 84;
+    c.fillStyle = '#374151'; c.font = `700 20px ${SANS}`; c.fillText(a.name, rx + 36, ay);
+    c.textAlign = 'right'; c.fillStyle = '#111827'; c.font = `800 20px ${SANS}`;
+    c.fillText(Math.round(a.pct * 100 * p) + '%', rx + rw - 36, ay);
+    c.textAlign = 'left';
+    c.fillStyle = '#F3F4F6'; rr(c, rx + 36, ay + 14, rw - 72, 22, 11); c.fill();
+    c.fillStyle = a.col; rr(c, rx + 36, ay + 14, Math.max(20, (rw - 72) * a.pct * p), 22, 11); c.fill();
+  });
+}
+
+// =========================================================================
+// SCENE 2 (6.0 - 9.0s): THE SURPRISE — PIXELATION TO MINECRAFT BLOCK CANDLES
+// =========================================================================
+function drawMinecraftBlock(c, x, y, s, type = 'emerald') {
+  c.save();
+  if (type === 'emerald') {
+    c.fillStyle = '#0D6B31'; c.fillRect(x, y, s, s);
+    c.fillStyle = '#17DD62'; c.fillRect(x + 3, y + 3, s - 6, s - 6);
+    c.fillStyle = '#5BF796'; c.fillRect(x + 6, y + 6, s - 16, s - 16);
+    c.fillStyle = '#C8FFDC'; c.fillRect(x + 8, y + 8, s * 0.28, s * 0.28);
+    c.fillStyle = '#0A5224'; c.fillRect(x + s - 7, y + 4, 4, s - 8); c.fillRect(x + 4, y + s - 7, s - 8, 4);
+  } else if (type === 'redstone') {
+    c.fillStyle = '#6B0D0D'; c.fillRect(x, y, s, s);
+    c.fillStyle = '#DC2626'; c.fillRect(x + 3, y + 3, s - 6, s - 6);
+    c.fillStyle = '#F87171'; c.fillRect(x + 7, y + 7, s * 0.36, s * 0.36);
+    c.fillStyle = '#450A0A'; c.fillRect(x + s - 7, y + 4, 4, s - 8); c.fillRect(x + 4, y + s - 7, s - 8, 4);
+  } else {
+    // Quartz wick
+    c.fillStyle = '#CBD5E1'; c.fillRect(x, y, s, s);
+    c.fillStyle = '#F8FAFC'; c.fillRect(x + 2, y + 2, s - 4, s - 4);
+  }
+  c.restore();
+}
+
+function drawSceneSurprise(c, t) {
+  const lt = t - 6.0; // 0..3.0s
+  if (lt < 1.15) {
+    // Render promo into offscreen then progressively pixelate + glitch!
+    drawPromoDashboard(octx, 5.95);
+    const u = easeInOut(lt / 1.15);
+    const blockSize = Math.round(lerp(3, 34, u));
+    const pw = Math.max(16, Math.round(W / blockSize));
+    const ph = Math.max(9, Math.round(H / blockSize));
+    pix.width = pw; pix.height = ph;
+    pctx.imageSmoothingEnabled = true;
+    pctx.drawImage(off, 0, 0, pw, ph);
+    c.save();
+    c.imageSmoothingEnabled = false;
+    c.drawImage(pix, 0, 0, W, H);
+    // Darken toward Minecraft deepslate purple-black
+    c.fillStyle = `rgba(14, 12, 24, ${u * 0.82})`;
+    c.fillRect(0, 0, W, H);
+    // RGB chromatic glitch strips + scanlines on impact (0..0.45s)
+    if (lt < 0.45) {
+      const intensity = 1 - lt / 0.45;
+      c.fillStyle = `rgba(168, 85, 247, ${intensity * 0.55})`;
+      c.fillRect(0, 0, W, H);
+      for (let s = 0; s < 10; s++) {
+        const sy = ((s * 113 + Math.floor(lt * 900)) % H);
+        const sh = 12 + (s % 4) * 14;
+        c.fillStyle = s % 2 ? `rgba(16, 185, 129, ${intensity * 0.45})` : `rgba(192, 132, 252, ${intensity * 0.45})`;
+        c.fillRect(0, sy, W, sh);
+      }
+    }
+    c.restore();
+  } else {
+    // Pure Minecraft Voxel Candlestick Chart! (7.15 - 9.0s)
+    const u = easeOut((lt - 1.15) / 1.6);
+    const zoom = lerp(0.94, 1.07, u);
+    c.save();
+    c.fillStyle = '#12101B';
+    c.fillRect(0, 0, W, H);
+    // Deepslate tile grid background
+    const tile = 64;
+    for (let gx = 0; gx < W; gx += tile) {
+      for (let gy = 0; gy < H; gy += tile) {
+        c.fillStyle = ((gx / tile + gy / tile) % 2 === 0) ? '#1B1926' : '#161420';
+        c.fillRect(gx, gy, tile, tile);
+        c.strokeStyle = '#0D0B14'; c.lineWidth = 2; c.strokeRect(gx, gy, tile, tile);
+      }
+    }
+    // Zoom camera in on voxel candles
+    c.translate(W / 2, H / 2);
+    c.scale(zoom, zoom);
+    c.translate(-W / 2, -H / 2);
+
+    const bs = 46;
+    const baseX = 240, baseY = 820;
+    CANDLES.forEach((d, i) => {
+      const up = d.c >= d.o;
+      const cx = baseX + i * 112;
+      const numBlocks = Math.max(2, Math.round(Math.abs(d.c - d.o) / 3.0) + 1);
+      const yBottom = baseY - Math.round((Math.min(d.o, d.c) - 20) * 6.5);
+      const pop = easeBack(clamp((lt - 1.15 - i * 0.055) / 0.45));
+      if (pop <= 0) return;
+      // Continuous Minecraft quartz candlestick wick behind the blocks
+      const bodyTop = yBottom - numBlocks * bs * pop;
+      const wickTop = bodyTop - 38 * pop;
+      const wickBot = yBottom + 34 * pop;
+      c.fillStyle = '#CBD5E1'; c.fillRect(cx + bs / 2 - 7, wickTop, 14, wickBot - wickTop);
+      c.fillStyle = '#F8FAFC'; c.fillRect(cx + bs / 2 - 4, wickTop + 3, 8, Math.max(0, wickBot - wickTop - 6));
+      // Stacked Emerald or Redstone blocks!
+      for (let b = 0; b < numBlocks; b++) {
+        const by = yBottom - (b + 1) * bs * pop;
+        drawMinecraftBlock(c, cx, by, bs, up ? 'emerald' : 'redstone');
+      }
+    });
+    c.restore();
+    drawParticles(c, t, 36, 'rgba(23, 221, 98, ALPHA)', 11, { x: 160, y: 120, w: W - 320, h: H - 240 }, 10);
+    drawVignette(c, 0.52);
+  }
+}
+
+// =========================================================================
+// SCENE 3 (9.0 - 12.0s): LATVERIANS PRESENTA -> IOL CRAFT LOGO REVEAL
+// =========================================================================
+function drawSceneLogos(c, t) {
+  const lt = t - 9.0; // 0..3.0s
+  c.fillStyle = '#04060A';
+  c.fillRect(0, 0, W, H);
+  if (lt < 1.35) {
+    // 9.0 - 10.35s: "Latverians presenta" + untouched latverians-logo.jpg
+    const p = easeOut(lt / 0.45);
+    const sc = lerp(0.88, 1.03, lt / 1.35);
+    const g = c.createRadialGradient(W / 2, H / 2, 40, W / 2, H / 2, 680);
+    g.addColorStop(0, 'rgba(16, 185, 129, 0.16)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+
+    drawContain(c, IMGS.logo_latverians, W / 2, H / 2 + 24, 1180, 560, sc, p, 'lighten');
+
+    c.save();
+    c.globalAlpha = p;
+    c.font = `800 32px ${SANS}`;
+    c.fillStyle = '#34D399';
+    c.textAlign = 'center';
+    c.fillText('L A T V E R I A N S   P R E S E N T A', W / 2, 210);
+    c.restore();
+  } else {
+    // 10.35 - 12.0s: BOOM! IOL CRAFT LOGO FULL IMPACT + "Llevamos IOL a Minecraft."
+    const slt = lt - 1.35;
+    const p = easeBack(clamp(slt / 0.42));
+    const shake = slt < 0.25 ? (1 - slt / 0.25) * 14 : 0;
+    const sx = shake ? Math.sin(slt * 140) * shake : 0;
+    const sy = shake ? Math.cos(slt * 115) * shake : 0;
+
+    c.save();
+    c.translate(sx, sy);
+    const g = c.createRadialGradient(W / 2, H / 2 - 20, 40, W / 2, H / 2 - 20, 740);
+    g.addColorStop(0, 'rgba(139, 92, 246, 0.35)');
+    g.addColorStop(0.55, 'rgba(16, 185, 129, 0.12)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+
+    drawParticles(c, t, 42, 'rgba(250, 204, 21, ALPHA)', 3, { x: 240, y: 80, w: W - 480, h: H - 160 }, 8);
+    // Expanding shockwave energy ring on impact!
+    if (slt < 0.75) {
+      const ru = easeOut(slt / 0.75);
+      c.save();
+      c.strokeStyle = `rgba(52, 211, 153, ${(1 - ru) * 0.85})`;
+      c.lineWidth = lerp(18, 2, ru);
+      c.beginPath(); c.arc(W / 2, H / 2 - 36, lerp(140, 760, ru), 0, Math.PI * 2); c.stroke();
+      c.strokeStyle = `rgba(168, 85, 247, ${(1 - ru) * 0.65})`;
+      c.lineWidth = lerp(10, 1, ru);
+      c.beginPath(); c.arc(W / 2, H / 2 - 36, lerp(90, 620, ru), 0, Math.PI * 2); c.stroke();
+      c.restore();
+    }
+    drawContain(c, IMGS.logo_iolcraft, W / 2, H / 2 - 36, 980, 760, lerp(0.75, 1.0, p), clamp(slt / 0.15), 'lighten');
+
+    if (slt < 0.22) {
+      c.fillStyle = `rgba(255, 255, 255, ${(1 - slt / 0.22) * 0.55})`;
+      c.fillRect(-30, -30, W + 60, H + 60);
+    }
+    c.restore();
+
+    drawBannerText(c, 'Llevamos IOL a Minecraft.', 956, easeOut((slt - 0.18) / 0.35), '#22C55E', 1.0);
+  }
+}
+
+// =========================================================================
+// SCENE 4 (12.0 - 19.0s): EDIFICIO IOL REVEAL (EXTERIOR -> INTERIOR)
+// =========================================================================
+function drawSceneBuilding(c, t) {
+  const lt = t - 12.0; // 0..7.0s
+  if (lt < 4.2) {
+    // Aerial approach & speed-ramp push into iron gate (12.0 - 16.2s)
+    const u = easeInOut(lt / 4.2);
+    const ramp = lt > 3.7 ? Math.pow((lt - 3.7) / 0.5, 2) * 0.25 : 0;
+    drawCover(c, IMGS.building_day, lerp(1.02, 1.20, u) + ramp, lerp(-30, 8, u), lerp(24, -18, u));
+    drawParticles(c, t, 22, 'rgba(255, 245, 200, ALPHA)', 7, { x: 0, y: 0, w: W, h: H }, 6);
+    drawVignette(c, 0.28);
+    if (lt > 3.95) {
+      c.fillStyle = `rgba(255, 248, 220, ${(lt - 3.95) / 0.25 * 0.7})`;
+      c.fillRect(0, 0, W, H);
+    }
+  } else {
+    // Entering through the open iron gate into the grand hall (16.2 - 19.0s)
+    const slt = lt - 4.2;
+    const u = easeInOut(slt / 2.8);
+    drawCover(c, IMGS.interior_hall, lerp(1.03, 1.24, u), 0, lerp(16, -24, u));
+    if (slt < 0.25) {
+      c.fillStyle = `rgba(255, 248, 220, ${(1 - slt / 0.25) * 0.65})`;
+      c.fillRect(0, 0, W, H);
+    }
+    drawVignette(c, 0.32);
+    // Subtle authentic floating tags above the trading stalls to make the floor feel alive!
+    const tagP = easeOut((slt - 0.35) / 0.4);
+    if (tagP > 0) {
+      drawNameTag(c, 195, 520, 'Herrero · YPF', '#55FF55', 0.68 * tagP);
+      drawNameTag(c, 1720, 520, 'Clérigo · Cartera', '#FFAA00', 0.68 * tagP);
+    }
+    // Clean floating live quote board callout showing Pizarra IOL prices
+    const pop = easeOut((lt - 4.55) / 0.45);
+    if (pop > 0) {
+      c.save(); c.globalAlpha = pop;
+      const bx = W - 470, by = 64;
+      c.fillStyle = 'rgba(15, 15, 24, 0.88)'; rr(c, bx, by, 412, 196, 14); c.fill();
+      c.strokeStyle = '#F59E0B'; c.lineWidth = 3; rr(c, bx, by, 412, 196, 14); c.stroke();
+      c.font = `700 22px ${MC_FONT}`; c.fillStyle = '#F59E0B';
+      c.fillText('PIZARRA IOL · CONECTADO', bx + 22, by + 38);
+      const rows = [
+        ['AAPL', '30e', '+1.8%', '#55FF55'],
+        ['YPFD', '32e', '+2.4%', '#55FF55'],
+        ['GGAL', '5e',  '+1.1%', '#55FF55'],
+        ['AL30', '89e', '+0.9%', '#55FF55'],
+      ];
+      rows.forEach((r, idx) => {
+        const ry = by + 74 + idx * 30;
+        c.fillStyle = '#E5E7EB'; c.fillText(r[0], bx + 24, ry);
+        c.fillStyle = '#34D399'; c.fillText(r[1], bx + 150, ry);
+        c.fillStyle = r[3]; c.fillText(r[2], bx + 260, ry);
+      });
+      c.restore();
+    }
+  }
+}
+
+// =========================================================================
+// SCENE 5 (19.0 - 22.0s): ESMERALDAS = TU SALDO EN IOL
+// =========================================================================
+function drawSceneEmeralds(c, t) {
+  const lt = t - 19.0; // 0..3.0s
+  drawCover(c, IMGS.interior_hall, lerp(1.12, 1.18, lt / 3.0), 0, 0);
+  c.fillStyle = 'rgba(8, 10, 18, 0.72)';
+  c.fillRect(0, 0, W, H);
+
+  drawBannerText(c, 'Tus esmeraldas = tu saldo para INVERTIR en IOL', 132, easeOut(lt / 0.35), '#10B981');
+
+  const pL = easeBack(clamp((lt - 0.15) / 0.5));
+  const pR = easeBack(clamp((lt - 0.45) / 0.5));
+
+  // Left: Minecraft Emerald Inventory Box
+  c.save();
+  c.translate(540, 560); c.scale(pL, pL); c.translate(-320, -200);
+  drawMcChestFrame(c, 0, 0, 640, 400, 'Inventario · Esmeraldas');
+  for (let row = 0; row < 2; row++) {
+    for (let col = 0; col < 5; col++) {
+      const sx = 46 + col * 110, sy = 76 + row * 110;
+      drawMcSlot(c, sx, sy, 96, row === 0 && col < 3);
+      if (row === 0 && col < 3) {
+        drawEmeraldIcon(c, sx + 12, sy + 12, 72);
+        const cnt = col < 2 ? 64 : 32;
+        c.font = `700 26px ${MC_FONT}`; c.textAlign = 'right';
+        c.fillStyle = '#000'; c.fillText(String(cnt), sx + 88, sy + 88);
+        c.fillStyle = '#FFF'; c.fillText(String(cnt), sx + 86, sy + 86);
+        c.textAlign = 'left';
+      }
+    }
+  }
+  c.fillStyle = '#14532D'; c.font = `700 28px ${MC_FONT}`;
+  c.fillText('Total: 160 esmeraldas', 46, 354);
+  c.restore();
+
+  // Center glowing "=" badge
+  c.save();
+  c.globalAlpha = easeOut((lt - 0.30) / 0.35);
+  c.fillStyle = '#10B981';
+  c.beginPath(); c.arc(W / 2, 560, 58, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#FFFFFF'; c.lineWidth = 5; c.stroke();
+  c.fillStyle = '#FFFFFF'; c.font = `900 66px ${SANS}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText('=', W / 2, 558);
+  c.restore();
+
+  // Right: IOL Peso Equivalent Card
+  c.save();
+  c.translate(1380, 560); c.scale(pR, pR); c.translate(-310, -200);
+  c.fillStyle = '#FFFFFF'; rr(c, 0, 0, 620, 400, 26); c.fill();
+  c.strokeStyle = '#6C2BD9'; c.lineWidth = 5; rr(c, 0, 0, 620, 400, 26); c.stroke();
+  c.fillStyle = '#6C2BD9'; rr(c, 34, 34, 240, 44, 12); c.fill();
+  c.fillStyle = '#FFF'; c.font = `800 20px ${SANS}`; c.fillText('CUENTA IOL · PESOS', 56, 63);
+  c.fillStyle = '#6B7280'; c.font = `700 24px ${SANS}`; c.fillText('Equivalencia fija', 34, 132);
+  c.fillStyle = '#111827'; c.font = `900 42px ${SANS}`; c.fillText('1 esmeralda = $1.000', 34, 188);
+  c.fillStyle = '#ECFDF5'; rr(c, 34, 224, 552, 134, 18); c.fill();
+  c.fillStyle = '#065F46'; c.font = `700 20px ${SANS}`; c.fillText('EQUIVALENTE EN TU CUENTA', 58, 264);
+  const ars = Math.round(lerp(0, 160000, easeOut((lt - 0.55) / 1.1)));
+  c.fillStyle = '#047857'; c.font = `900 56px ${SANS}`; c.fillText('$ ' + ars.toLocaleString('es-AR') + ' ARS', 58, 332);
+  c.restore();
+}
+
+// =========================================================================
+// SCENE 6 (22.0 - 28.0s): TERMINAL IOL (BUY AAPL -> GOLDEN CERTIFICATE)
+// =========================================================================
+function drawSceneTerminal(c, t) {
+  const lt = t - 22.0; // 0..6.0s
+  drawCover(c, IMGS.interior_hall, lerp(1.18, 1.32, lt / 6.0), 0, -30);
+  c.fillStyle = lt < 4.15 ? 'rgba(0, 0, 0, 0.58)' : 'rgba(0, 0, 0, 0.28)';
+  c.fillRect(0, 0, W, H);
+
+  if (lt < 4.15) {
+    // 9x3 Minecraft Chest Menu: "Terminal IOL"
+    const gx = 420, gy = 210, gw = 1080, gh = 490;
+    const slotS = 102, gap = 8, startX = gx + 48, startY = gy + 74;
+    const slotXY = idx => ({ x: startX + (idx % 9) * (slotS + gap), y: startY + Math.floor(idx / 9) * (slotS + gap) });
+
+    drawMcChestFrame(c, gx, gy, gw, gh, 'Terminal IOL');
+    for (let i = 0; i < 27; i++) {
+      const p = slotXY(i);
+      drawMcSlot(c, p.x, p.y, slotS, false);
+    }
+
+    if (lt < 1.2) {
+      // Step 1: Instrument Types -> click CEDEARs (slot 12)
+      const hover = lt > 0.45;
+      drawMcSlot(c, slotXY(12).x, slotXY(12).y, slotS, hover);
+      drawEmeraldIcon(c, slotXY(4).x + 14, slotXY(4).y + 14, slotS - 28);
+      drawIngotIcon(c, slotXY(10).x + 14, slotXY(10).y + 14, slotS - 28, '#D1D5DB', '#F9FAFB', '#6B7280');
+      drawIngotIcon(c, slotXY(12).x + 14, slotXY(12).y + 14, slotS - 28, '#F59E0B', '#FDE047', '#B45309');
+      drawPaperIcon(c, slotXY(14).x + 14, slotXY(14).y + 14, slotS - 28, '#38BDF8', '#0284C7');
+      drawWheatIcon(c, slotXY(16).x + 14, slotXY(16).y + 14, slotS - 28);
+      drawBookIcon(c, slotXY(22).x + 14, slotXY(22).y + 14, slotS - 28);
+      if (hover) {
+        drawMcTooltip(c, slotXY(12).x + 114, slotXY(12).y - 12, [
+          { text: 'CEDEARs', color: '#FFAA00', bold: true, size: 24 },
+          { text: 'Empresas de afuera (AAPL, MSFT, TSLA)', color: '#AAAAAA' },
+          { text: 'Clic para ver activos', color: '#55FF55' },
+        ]);
+      }
+      const cx = lerp(680, slotXY(12).x + 56, easeOut(lt / 0.72));
+      const cy = lerp(620, slotXY(12).y + 56, easeOut(lt / 0.72));
+      drawCursor(c, cx, cy, lt >= 0.76 && lt <= 0.96);
+    } else if (lt < 2.5) {
+      // Step 2: CEDEARs list -> hover & click Apple (slot 10)
+      const slt = lt - 1.2;
+      drawMcSlot(c, slotXY(10).x, slotXY(10).y, slotS, true);
+      drawEmeraldIcon(c, slotXY(4).x + 14, slotXY(4).y + 14, slotS - 28);
+      drawIngotIcon(c, slotXY(10).x + 14, slotXY(10).y + 14, slotS - 28, '#F59E0B', '#FDE047', '#B45309');
+      drawIngotIcon(c, slotXY(11).x + 14, slotXY(11).y + 14, slotS - 28, '#F59E0B', '#FDE047', '#B45309');
+      drawIngotIcon(c, slotXY(12).x + 14, slotXY(12).y + 14, slotS - 28, '#F59E0B', '#FDE047', '#B45309');
+      drawMcTooltip(c, slotXY(10).x + 116, slotXY(10).y - 44, [
+        { text: 'Apple', color: '#FFAA00', bold: true, size: 25 },
+        { text: 'CEDEAR · AAPL', color: '#AAAAAA' },
+        { text: '30 esmeraldas ($29.800,00)', color: '#55FF55', bold: true },
+        { text: 'Hoy: +1.8%', color: '#55FF55' },
+        { text: 'Máx 52 sem: $40.230 · Mín: $20.860', color: '#AAAAAA' },
+      ]);
+      const cx = lerp(slotXY(12).x + 56, slotXY(10).x + 56, easeOut(slt / 0.65));
+      const cy = lerp(slotXY(12).y + 56, slotXY(10).y + 56, easeOut(slt / 0.65));
+      drawCursor(c, cx, cy, slt >= 0.75 && slt <= 0.98);
+    } else {
+      // Step 3: Confirmation Screen -> click Confirmar (slot 11)
+      const slt = lt - 2.5;
+      drawMcSlot(c, slotXY(11).x, slotXY(11).y, slotS, slt > 0.45);
+      drawEmeraldIcon(c, slotXY(11).x + 14, slotXY(11).y + 14, slotS - 28);
+      drawIngotIcon(c, slotXY(13).x + 14, slotXY(13).y + 14, slotS - 28, '#F59E0B', '#FDE047', '#B45309');
+      drawBarrierIcon(c, slotXY(15).x + 14, slotXY(15).y + 14, slotS - 28);
+      drawMcTooltip(c, slotXY(13).x + 114, slotXY(13).y - 34, [
+        { text: 'Comprar 1 AAPL', color: '#FFFF55', bold: true, size: 25 },
+        { text: 'Total: 30 esmeraldas ($29.800)', color: '#55FF55', bold: true },
+        { text: 'Orden a mercado, al precio de ahora', color: '#AAAAAA' },
+        { text: 'Clic en la esmeralda para CONFIRMAR', color: '#55FF55' },
+      ]);
+      const cx = lerp(slotXY(10).x + 56, slotXY(11).x + 56, easeOut(slt / 0.8));
+      const cy = lerp(slotXY(10).y + 56, slotXY(11).y + 56, easeOut(slt / 0.8));
+      drawCursor(c, cx, cy, slt >= 1.25 && slt <= 1.50);
+    }
+  } else {
+    // 26.15 - 28.0s: Golden AAPL Certificate received + emeralds deducted!
+    const slt = lt - 4.15;
+    const pop = easeBack(clamp(slt / 0.42));
+    drawParticles(c, t, 30, 'rgba(250, 204, 21, ALPHA)', 21, { x: 520, y: 180, w: 880, h: 520 }, 9);
+    // Showcase Certificate Card + Minecraft Lore
+    c.save();
+    c.translate(W / 2, 430); c.scale(pop, pop);
+    drawPaperIcon(c, -290, -110, 200, '#F59E0B', '#D97706');
+    drawMcTooltip(c, -60, -140, [
+      { text: 'Certificado CEDEAR AAPL ×1', color: '#FFAA00', bold: true, size: 26 },
+      { text: 'Apple · CEDEAR', color: '#AAAAAA' },
+      { text: 'Precio de compra: $29.800,00', color: '#AAAAAA' },
+      { text: 'Valor: $29.800 (30 esmeraldas)', color: '#55FF55', bold: true },
+      { text: 'Borde: dorado (CEDEAR)', color: '#FFAA00' },
+      { text: 'Orden IOL n° 48291 · Ejecutada', color: '#55FFFF' },
+      { text: 'Simulador IOL (HackaIOL)', color: '#AAAAAA' },
+    ]);
+    c.restore();
+
+    // Stop Loss & Take Profit risk-control pills (from Terminal.java & VIDEO_HANDOFF)
+    const pProt = easeBack(clamp((slt - 0.35) / 0.42));
+    if (pProt > 0) {
+      c.save();
+      c.translate(W / 2, 668); c.scale(pProt, pProt);
+      // Stop Loss pill
+      c.fillStyle = 'rgba(20, 10, 14, 0.90)'; rr(c, -380, -32, 355, 64, 14); c.fill();
+      c.strokeStyle = '#EF4444'; c.lineWidth = 3; rr(c, -380, -32, 355, 64, 14); c.stroke();
+      drawShieldIcon(c, -364, -20, 40);
+      c.font = `800 22px ${MC_FONT}`; c.fillStyle = '#FCA5A5'; c.fillText('Stop Loss  -10%', -312, 8);
+      // Take Profit pill
+      c.fillStyle = 'rgba(20, 16, 8, 0.90)'; rr(c, 25, -32, 365, 64, 14); c.fill();
+      c.strokeStyle = '#F59E0B'; c.lineWidth = 3; rr(c, 25, -32, 365, 64, 14); c.stroke();
+      drawGoldenAppleIcon(c, 41, -20, 40);
+      c.font = `800 22px ${MC_FONT}`; c.fillStyle = '#FDE047'; c.fillText('Take Profit +15%', 93, 8);
+      c.restore();
+    }
+
+    drawMcChat(c, 748, '[IOL] ', '#00AA00', 'Compraste 1 Apple a mercado (orden n° 48291).', '#55FF55', easeOut(slt / 0.25));
+  }
+
+  // Always show Minecraft Hotbar at bottom (above subtitles)
+  const bought = lt >= 4.15;
+  drawHotbar(c, 818, [
+    { type: 'emerald', count: bought ? 34 : 64 },
+    { type: 'emerald', count: 64 },
+    bought ? { type: 'cert_gold', count: 1 } : null,
+  ], bought ? 2 : 0);
+}
+
+// =========================================================================
+// SCENE 7 (28.0 - 38.0s): ALDEANOS AGENTES (HERRERO YPF -> LIMIT -> FILLED)
+// =========================================================================
+function drawSceneVillagers(c, t) {
+  const lt = t - 28.0; // 0..10.0s
+  const zoom = lt < 3.1 ? lerp(1.02, 1.18, easeInOut(lt / 3.1)) : 1.18;
+  drawCover(c, IMGS.armorer, zoom, lerp(0, -35, clamp(lt / 3.1)), lerp(0, 12, clamp(lt / 3.1)));
+
+  if (lt < 3.1) {
+    // 28.0 - 31.1s: Zoom onto Herrero with floating green offer tag vs Pizarra 32e
+    drawVignette(c, 0.25);
+    drawNameTag(c, 1045, 295, 'Vendo YPF a 30 esmeraldas', '#55FF55', easeBack(clamp(lt / 0.45)));
+    // Pizarra comparison callout on the left (matching the back wall signs)
+    const p = easeOut((lt - 0.5) / 0.45);
+    if (p > 0) {
+      c.save(); c.globalAlpha = p;
+      c.fillStyle = 'rgba(15, 15, 24, 0.88)'; rr(c, 68, 220, 410, 146, 14); c.fill();
+      c.strokeStyle = '#55FF55'; c.lineWidth = 3; rr(c, 68, 220, 410, 146, 14); c.stroke();
+      c.font = `700 22px ${MC_FONT}`; c.fillStyle = '#AAAAAA'; c.fillText('PIZARRA TERMINAL', 92, 260);
+      c.font = `800 30px ${MC_FONT}`; c.fillStyle = '#FFFFFF'; c.fillText('YPF: 32 esmeraldas', 92, 304);
+      c.font = `700 22px ${MC_FONT}`; c.fillStyle = '#55FF55'; c.fillText('Oferta Herrero: 30e (-6%)', 92, 344);
+      c.restore();
+    }
+  } else if (lt < 6.0) {
+    // 31.1 - 34.0s: Villager Offer Trade Screen (motif, expiry, warning, Accept!)
+    const slt = lt - 3.1;
+    c.fillStyle = 'rgba(0, 0, 0, 0.58)'; c.fillRect(0, 0, W, H);
+    const gx = 320, gy = 175, gw = 1280, gh = 540;
+    drawMcChestFrame(c, gx, gy, gw, gh, 'Herrero — Oferta Límite (Agente IA)');
+
+    // Trade Row: 30 Emeralds  ===>  Certificado Acción YPFD x1
+    drawMcSlot(c, gx + 120, gy + 140, 114, false);
+    drawEmeraldIcon(c, gx + 136, gy + 156, 82);
+    c.font = `700 28px ${MC_FONT}`; c.fillStyle = '#FFF'; c.fillText('30', gx + 194, gy + 244);
+
+    // Big arrow
+    c.fillStyle = '#3F3F3F'; c.font = `900 58px ${SANS}`; c.fillText('➜', gx + 278, gy + 216);
+
+    // Output Certificate slot (hovered!)
+    drawMcSlot(c, gx + 370, gy + 140, 114, true);
+    drawPaperIcon(c, gx + 386, gy + 156, 82, '#FFFFFF', '#64748B');
+
+    // Accept button
+    const btnX = gx + 100, btnY = gy + 320, btnW = 400, btnH = 74;
+    const hov = slt > 1.3;
+    c.fillStyle = hov ? '#16A34A' : '#15803D';
+    rr(c, btnX, btnY, btnW, btnH, 10); c.fill();
+    c.strokeStyle = hov ? '#BBF7D0' : '#052E16'; c.lineWidth = 4; rr(c, btnX, btnY, btnW, btnH, 10); c.stroke();
+    c.fillStyle = '#FFFFFF'; c.font = `800 26px ${MC_FONT}`; c.textAlign = 'center';
+    c.fillText('ACEPTAR ORDEN LÍMITE', btnX + btnW / 2, btnY + 46);
+    c.textAlign = 'left';
+
+    // Detailed Minecraft tooltip (right half of trade GUI)
+    drawMcTooltip(c, gx + 530, gy + 94, [
+      { text: 'Certificado Acción YPFD ×1', color: '#FFFFFF', bold: true, size: 25 },
+      { text: 'Oferta: 30 esmeraldas ($30.000)', color: '#55FF55', bold: true },
+      { text: 'Terminal: 32 esmeraldas ($31.800)', color: '#AAAAAA' },
+      { text: 'Vence en 10 min', color: '#55FFFF' },
+      { text: '"YPF viene floja hoy; ofrezco vender', color: '#FFFFFF' },
+      { text: '3% abajo del mercado si llega."', color: '#FFFFFF' },
+      { text: '⚠ Orden límite (puede no ejecutarse)', color: '#FFFF55', bold: true },
+    ]);
+
+    const cx = lerp(gx + 430, btnX + 190, easeOut((slt - 0.8) / 0.9));
+    const cy = lerp(gy + 200, btnY + 38, easeOut((slt - 0.8) / 0.9));
+    drawCursor(c, cx, cy, slt >= 2.25 && slt <= 2.55);
+  } else if (lt < 8.0) {
+    // 34.0 - 36.0s: Pending countdown above Herrero + "Si vence, tus esmeraldas vuelven."
+    const slt = lt - 6.0;
+    drawVignette(c, 0.28);
+    const sec = Math.max(0, 59 - Math.floor(slt * 14));
+    drawNameTag(c, 1045, 295, `Orden pendiente: Vendo YPF · 9:${String(sec).padStart(2, '0')}`, '#FFFF55', 1.0);
+    drawBannerText(c, 'Si vence, tus esmeraldas vuelven.', 104, easeOut(slt / 0.35), '#FACC15');
+    drawMcChat(c, 744, '[IOL] ', '#00AA00', 'Orden límite enviada: comprás 1 YPF a $30.000. Queda pendiente.', '#FFFF55', 1.0);
+    drawHotbar(c, 818, [{ type: 'emerald', count: 4 }, { type: 'emerald', count: 64 }, { type: 'cert_gold', count: 1 }], 0);
+  } else {
+    // 36.0 - 38.0s: EXECUTED! Certificate arrives automatically!
+    const slt = lt - 8.0;
+    const pop = easeBack(clamp(slt / 0.4));
+    drawVignette(c, 0.35);
+    drawParticles(c, t, 34, 'rgba(34, 197, 94, ALPHA)', 31, { x: 400, y: 120, w: 1120, h: 640 }, 10);
+    drawBannerText(c, '¡ORDEN EJECUTADA!', 110, 1.0, '#22C55E', pop);
+    c.save();
+    c.translate(W / 2, 460); c.scale(pop, pop);
+    drawPaperIcon(c, -280, -90, 180, '#FFFFFF', '#475569');
+    drawMcTooltip(c, -70, -110, [
+      { text: 'Certificado Acción YPFD ×1', color: '#FFFFFF', bold: true, size: 26 },
+      { text: 'YPF · Acción argentina', color: '#AAAAAA' },
+      { text: 'Precio de compra: $30.000,00', color: '#55FF55', bold: true },
+      { text: 'Borde: blanco (acción)', color: '#FFFFFF' },
+      { text: 'Estado: Ejecutada · Simulador IOL', color: '#55FFFF' },
+    ]);
+    c.restore();
+    drawMcChat(c, 744, '[IOL] ', '#00AA00', 'Se ejecutó tu orden de YPF: tu Certificado llegó.', '#55FF55', 1.0);
+    drawHotbar(c, 818, [
+      { type: 'emerald', count: 4 }, { type: 'emerald', count: 64 },
+      { type: 'cert_gold', count: 1 }, { type: 'cert_white', count: 1 },
+    ], 3);
+  }
+}
+
+// =========================================================================
+// SCENE 8 (38.0 - 42.0s): CLÉRIGO + NITWIT (HUMOR & CRITERIO)
+// =========================================================================
+function drawSceneClericNitwit(c, t) {
+  const lt = t - 38.0; // 0..4.0s
+  if (lt < 1.95) {
+    // Cleric calm wisdom
+    drawCover(c, IMGS.cleric, lerp(1.02, 1.12, lt / 1.95), 0, 0);
+    drawVignette(c, 0.30);
+    drawNameTag(c, W / 2, 340, 'Tenés el 80% en una sola acción', '#FFAA00', easeBack(clamp(lt / 0.35)));
+    drawMcChat(c, 845, '<Clérigo> ', '#FFAA00', 'Diversificá entre CEDEARs, bonos y FCI para bajar el riesgo.', '#FFFFFF', easeOut(lt / 0.3));
+  } else {
+    // Nitwit chaotic hype!
+    const slt = lt - 1.95;
+    const jitterX = Math.sin(slt * 38) * 4;
+    const jitterY = Math.cos(slt * 45) * 4;
+    drawCover(c, IMGS.nitwit, lerp(1.06, 1.18, slt / 2.05), jitterX, jitterY);
+    drawVignette(c, 0.35);
+    drawNameTag(c, W / 2, 260, '¡TSLA a la luna! ¡Comprá todo!', '#FF5555', easeBack(clamp(slt / 0.3)));
+    drawMcChat(c, 845, '<Aldeano tonto> ', '#FF5555', 'Comprar por lo que subió ayer no es invertir: es timbear.', '#FFFF55', easeOut(slt / 0.3));
+  }
+  drawBannerText(c, 'Invertí con criterio, no a lo loco.', 102, easeOut(lt / 0.35), lt < 1.95 ? '#F59E0B' : '#EF4444');
+}
+
+// =========================================================================
+// SCENE 9 (42.0 - 46.0s): BÓVEDA IOL + NIVEL 3 "INVERSOR DIVERSIFICADO"
+// =========================================================================
+function drawSceneVault(c, t) {
+  const lt = t - 42.0; // 0..4.0s
+  drawCover(c, IMGS.vault, lerp(1.02, 1.18, lt / 4.0), 0, 0);
+  c.fillStyle = 'rgba(0, 0, 0, 0.45)';
+  c.fillRect(0, 0, W, H);
+
+  if (lt < 2.05) {
+    // Bóveda IOL 9x3 chest menu showing full diversified portfolio + pending order
+    const pop = easeBack(clamp(lt / 0.38));
+    c.save();
+    c.translate(W / 2, 470); c.scale(pop, pop); c.translate(-540, -245);
+    drawMcChestFrame(c, 0, 0, 1080, 490, 'Bóveda IOL · Tu Cartera y Órdenes');
+    const slotS = 102, gap = 8;
+    const sXY = i => ({ x: 48 + (i % 9) * (slotS + gap), y: 74 + Math.floor(i / 9) * (slotS + gap) });
+    for (let i = 0; i < 27; i++) drawMcSlot(c, sXY(i).x, sXY(i).y, slotS, i < 4);
+    // Row 1: 4 diversified instruments (CEDEAR, Acción, Bono, FCI)
+    drawIngotIcon(c, sXY(0).x + 14, sXY(0).y + 14, slotS - 28, '#F59E0B', '#FDE047', '#B45309');
+    drawIngotIcon(c, sXY(1).x + 14, sXY(1).y + 14, slotS - 28, '#D1D5DB', '#F9FAFB', '#6B7280');
+    drawPaperIcon(c, sXY(2).x + 14, sXY(2).y + 14, slotS - 28, '#38BDF8', '#0284C7');
+    drawWheatIcon(c, sXY(3).x + 14, sXY(3).y + 14, slotS - 28);
+    // Row 2: Pending limit order
+    drawClockIcon(c, sXY(9).x + 14, sXY(9).y + 14, slotS - 28);
+    // Row 3: Protected certificates stash
+    drawBookIcon(c, sXY(26).x + 14, sXY(26).y + 14, slotS - 28);
+
+    // Side labels inside tooltip
+    drawMcTooltip(c, 520, 110, [
+      { text: 'Cartera Diversificada (4/4)', color: '#55FF55', bold: true, size: 24 },
+      { text: '• AAPL (CEDEAR) · YPFD (Acción)', color: '#FFAA00' },
+      { text: '• AL30 (Bono) · PRCPPEB (FCI)', color: '#55FFFF' },
+      { text: '⏳ 1 orden pendiente · GGAL', color: '#FFFF55' },
+      { text: '🛡 Certificados protegidos en Bóveda', color: '#AAAAAA' },
+    ]);
+    c.restore();
+  } else {
+    // 44.05 - 46.0s: LEVEL UP! "Nivel 3: Diversificado" / "Inversor diversificado"
+    const slt = lt - 2.05;
+    const pop = easeBack(clamp(slt / 0.42));
+    drawParticles(c, t, 55, 'rgba(250, 204, 21, ALPHA)', 44, { x: 180, y: 120, w: W - 360, h: H - 240 }, 11);
+    drawParticles(c, t, 30, 'rgba(52, 211, 153, ALPHA)', 45, { x: 240, y: 160, w: W - 480, h: H - 320 }, 9);
+
+    c.save();
+    c.translate(W / 2, H / 2 - 40);
+    c.scale(pop, pop);
+    c.textAlign = 'center';
+    // Minecraft Title style shadow + gold text
+    c.font = `900 92px ${MC_FONT}`;
+    c.fillStyle = '#000'; c.fillText('Nivel 3: Diversificado', 5, 5);
+    c.fillStyle = '#FFAA00'; c.fillText('Nivel 3: Diversificado', 0, 0);
+
+    c.font = `700 40px ${MC_FONT}`;
+    c.fillStyle = '#000'; c.fillText('Título desbloqueado: "Inversor diversificado"', 3, 78);
+    c.fillStyle = '#55FF55'; c.fillText('Título desbloqueado: "Inversor diversificado"', 0, 75);
+
+    // 3 level pills below
+    const lvls = ['1. Ahorrista ✓', '2. Inversor ✓', '3. Diversificado ★'];
+    lvls.forEach((lv, i) => {
+      const bx = -420 + i * 290;
+      c.fillStyle = i === 2 ? 'rgba(245, 158, 11, 0.25)' : 'rgba(16, 185, 129, 0.22)';
+      rr(c, bx, 134, 260, 54, 12); c.fill();
+      c.strokeStyle = i === 2 ? '#FACC15' : '#34D399'; c.lineWidth = 3;
+      rr(c, bx, 134, 260, 54, 12); c.stroke();
+      c.font = `800 22px ${SANS}`; c.fillStyle = '#FFF';
+      c.fillText(lv, bx + 130, 168);
+    });
+    c.restore();
+  }
+}
+
+// =========================================================================
+// SCENE 10 (46.0 - 51.0s): SPLIT SCREEN — GAME + AI AGENT & IOL MCP REAL ORDER
+// =========================================================================
+function drawSceneSplitScreen(c, t) {
+  const lt = t - 46.0; // 0..5.0s
+
+  // LEFT HALF: Minecraft gameplay accepting villager offer
+  c.save();
+  c.beginPath(); c.rect(0, 0, W / 2, H); c.clip();
+  const img = IMGS.armorer;
+  const s = Math.max((W / 2) / img.width, H / img.height) * lerp(1.06, 1.14, lt / 5.0);
+  c.drawImage(img, (W / 2 - img.width * s) / 2, (H - img.height * s) / 2, img.width * s, img.height * s);
+  c.fillStyle = 'rgba(0, 0, 0, 0.35)'; c.fillRect(0, 0, W / 2, H);
+
+  // Compact offer confirmation card in Minecraft left side
+  const gx = 90, gy = 300, gw = 780, gh = 390;
+  drawMcChestFrame(c, gx, gy, gw, gh, 'Confirmar en Minecraft');
+  drawMcSlot(c, gx + 70, gy + 110, 96, false);
+  drawEmeraldIcon(c, gx + 84, gy + 124, 68);
+  c.fillStyle = '#3F3F3F'; c.font = `900 44px ${SANS}`; c.fillText('➜', gx + 190, gy + 174);
+  drawMcSlot(c, gx + 250, gy + 110, 96, true);
+  drawPaperIcon(c, gx + 264, gy + 124, 68, '#FFFFFF', '#64748B');
+  c.fillStyle = '#111827'; c.font = `700 24px ${MC_FONT}`;
+  c.fillText('YPF ×1 · Límite $30.000', gx + 380, gy + 148);
+  c.fillStyle = '#15803D'; c.fillText('30 esmeraldas', gx + 380, gy + 186);
+
+  const clicked = lt >= 0.85;
+  c.fillStyle = clicked ? '#16A34A' : '#15803D';
+  rr(c, gx + 70, gy + 250, 640, 74, 10); c.fill();
+  c.fillStyle = '#FFF'; c.font = `800 28px ${MC_FONT}`; c.textAlign = 'center';
+  c.fillText(clicked ? '✓ ORDEN ENVIADA AL BACKEND' : 'CONFIRMAR ORDEN', gx + 390, gy + 297);
+  c.textAlign = 'left';
+  if (!clicked) drawCursor(c, lerp(gx + 540, gx + 390, easeOut(lt / 0.7)), lerp(gy + 340, gy + 286, easeOut(lt / 0.7)), lt > 0.72);
+
+  // Badge "MINECRAFT · JUGADOR"
+  c.fillStyle = 'rgba(16, 185, 129, 0.92)'; rr(c, 42, 174, 290, 44, 10); c.fill();
+  c.fillStyle = '#052E16'; c.font = `900 20px ${SANS}`; c.fillText('MINECRAFT · MOD FABRIC', 62, 203);
+  c.restore();
+
+  // RIGHT HALF: Backend AI Agent + IOL MCP + Simulator Order Confirmation
+  c.save();
+  c.fillStyle = '#0B0F1A';
+  c.fillRect(W / 2, 0, W / 2, H);
+
+  // Badge "BACKEND IA + MCP DE IOL"
+  c.fillStyle = '#6C2BD9'; rr(c, W / 2 + 44, 174, 340, 44, 10); c.fill();
+  c.fillStyle = '#FFFFFF'; c.font = `900 20px ${SANS}`; c.fillText('AGENTE IA + MCP DE IOL', W / 2 + 64, 203);
+
+  // Terminal logs panel
+  const tx = W / 2 + 44, ty = 240, tw = W / 2 - 88, th = 350;
+  c.fillStyle = '#0F172A'; rr(c, tx, ty, tw, th, 16); c.fill();
+  c.strokeStyle = '#334155'; c.lineWidth = 2; rr(c, tx, ty, tw, th, 16); c.stroke();
+  // Window dots
+  ['#EF4444', '#F59E0B', '#10B981'].forEach((col, i) => {
+    c.fillStyle = col; c.beginPath(); c.arc(tx + 26 + i * 24, ty + 24, 7, 0, Math.PI * 2); c.fill();
+  });
+  c.fillStyle = '#94A3B8'; c.font = `600 18px ${MONO}`; c.fillText('iolcraft-backend · mcp.invertironline.com', tx + 104, ty + 30);
+
+  const logLines = [
+    { at: 0.4, col: '#38BDF8', txt: 'POST /offer/accept  player="Julian"  YPFD x1' },
+    { at: 1.0, col: '#A78BFA', txt: '→ MCP get_asset_quote("YPFD", "BCBA")  ✓ $31.800' },
+    { at: 1.6, col: '#34D399', txt: '→ MCP validate_order(buy, limit, $30.000) ✓ OK' },
+    { at: 2.2, col: '#FBBF24', txt: '→ Tripwire simulador: 10.000 USD seed ✓ SAFE' },
+    { at: 2.8, col: '#4ADE80', txt: '→ MCP place_order(val_9f2a) ✓ order_id: #48292' },
+    { at: 3.3, col: '#FFFFFF', txt: '200 OK · Orden límite registrada en Simulador IOL' },
+  ];
+  logLines.forEach((l, i) => {
+    const a = easeOut((lt - l.at) / 0.3);
+    if (a <= 0) return;
+    c.save(); c.globalAlpha = a;
+    c.fillStyle = l.col; c.font = `600 20px ${MONO}`;
+    c.fillText(l.txt, tx + 24, ty + 78 + i * 44);
+    c.restore();
+  });
+
+  // Bottom right: HackaIOL Simulator Order Created Card!
+  const cardP = easeBack(clamp((lt - 2.95) / 0.5));
+  if (cardP > 0) {
+    c.save();
+    c.translate(W / 2 + W / 4, 780); c.scale(cardP, cardP); c.translate(-tw / 2, -145);
+    c.fillStyle = '#FFFFFF'; rr(c, 0, 0, tw, 275, 20); c.fill();
+    c.strokeStyle = '#10B981'; c.lineWidth = 5; rr(c, 0, 0, tw, 275, 20); c.stroke();
+    c.fillStyle = '#ECFDF5'; rr(c, 26, 24, 442, 38, 10); c.fill();
+    c.fillStyle = '#047857'; c.font = `800 18px ${SANS}`; c.fillText('✓ ORDEN CREADA · SIMULADOR HACKAIOL', 42, 49);
+    c.fillStyle = '#111827'; c.font = `900 38px ${SANS}`; c.fillText('Compra Límite · YPFD ×1', 26, 114);
+    c.fillStyle = '#4B5563'; c.font = `700 24px ${SANS}`; c.fillText('Precio límite: $30.000 ARS  ·  Orden #48292', 26, 160);
+    c.fillStyle = '#6C2BD9'; rr(c, 26, 192, 262, 48, 12); c.fill();
+    c.fillStyle = '#FFF'; c.font = `800 20px ${SANS}`; c.fillText('ESTADO: PENDIENTE', 44, 223);
+    c.fillStyle = '#6B7280'; c.font = `600 20px ${SANS}`; c.fillText('Confirmada vía IOL MCP', 310, 223);
+    c.restore();
+  }
+  c.restore();
+
+  // Center glowing divider line + animated data-pulse beam crossing from Minecraft -> IOL MCP!
+  const dg = c.createLinearGradient(0, 0, 0, H);
+  dg.addColorStop(0, '#A855F7'); dg.addColorStop(1, '#10B981');
+  c.fillStyle = dg; c.fillRect(W / 2 - 4, 0, 8, H);
+
+  if (lt >= 0.85 && lt <= 3.6) {
+    const beamU = ((lt - 0.85) * 1.15) % 1;
+    const bx = lerp(740, 1180, easeInOut(beamU));
+    const by = lerp(586, 460, easeInOut(beamU));
+    c.save();
+    const bg = c.createRadialGradient(bx, by, 4, bx, by, 54);
+    bg.addColorStop(0, 'rgba(52, 211, 153, 0.95)');
+    bg.addColorStop(0.5, 'rgba(168, 85, 247, 0.45)');
+    bg.addColorStop(1, 'rgba(168, 85, 247, 0)');
+    c.fillStyle = bg; c.beginPath(); c.arc(bx, by, 54, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#FFFFFF'; c.beginPath(); c.arc(bx, by, 8, 0, Math.PI * 2); c.fill();
+    c.restore();
+  }
+
+  drawBannerText(c, 'IA + MCP de IOL, operando de verdad', 84, easeOut(lt / 0.35), '#A855F7');
+}
+
+// =========================================================================
+// SCENE 11 (51.0 - 55.0s): NIGHT BUILDING -> MONUMENT -> IOL CRAFT CLOSING
+// =========================================================================
+function drawSceneClosing(c, t) {
+  const lt = t - 51.0; // 0..4.0s
+  if (lt < 1.65) {
+    // Illuminated Edificio IOL at night
+    drawCover(c, IMGS.building_night, lerp(1.16, 1.03, easeInOut(lt / 1.65)), 0, 0);
+    drawParticles(c, t, 28, 'rgba(255, 215, 100, ALPHA)', 51, { x: 0, y: 0, w: W, h: H }, 6);
+    drawVignette(c, 0.32);
+  } else if (lt < 2.65) {
+    // Cut to Latverians Monument at spawn
+    const slt = lt - 1.65;
+    drawCover(c, IMGS.monument, lerp(1.03, 1.14, slt / 1.0), 0, -10);
+    drawVignette(c, 0.32);
+  } else {
+    // Full-screen IOL Craft Logo + HackaIOL 2026 + legal disclaimer
+    const slt = lt - 2.65; // 0..1.35s
+    const p = easeOut(slt / 0.38);
+    c.fillStyle = '#000000'; c.fillRect(0, 0, W, H);
+    const g = c.createRadialGradient(W / 2, H / 2 - 40, 40, W / 2, H / 2 - 40, 680);
+    g.addColorStop(0, 'rgba(139, 92, 246, 0.30)');
+    g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    c.fillStyle = g; c.fillRect(0, 0, W, H);
+
+    drawContain(c, IMGS.logo_iolcraft, W / 2, H / 2 - 64, 920, 680, lerp(0.88, 1.0, p), p, 'lighten');
+
+    c.save();
+    c.globalAlpha = p;
+    c.textAlign = 'center';
+    c.font = `900 44px ${SANS}`;
+    c.fillStyle = '#FACC15';
+    c.fillText('HackaIOL 2026', W / 2, 874);
+
+    // Required small legal line (prompt §7)
+    c.font = `500 19px ${SANS}`;
+    c.fillStyle = 'rgba(229, 231, 235, 0.85)';
+    c.fillText('Mod no oficial para Minecraft. Demo con el simulador de la HackaIOL. No es asesoramiento financiero.', W / 2, 1044);
+    c.restore();
+  }
+}
+
+// =========================================================================
+// SCENE 12 (55.0 - 58.0s): SIGNATURE — "Made by Latverians" (NO VOICE)
+// =========================================================================
+function drawSceneSignature(c, t) {
+  const lt = t - 55.0; // 0..3.0s
+  c.fillStyle = '#000000';
+  c.fillRect(0, 0, W, H);
+  if (lt < 0.12) return;
+
+  const slt = lt - 0.12;
+  const fadeIn = easeOut(slt / 0.45);
+  const fadeOut = lt > 2.55 ? 1 - clamp((lt - 2.55) / 0.45) : 1.0;
+  const alpha = fadeIn * fadeOut;
+  const sc = lerp(0.94, 1.04, slt / 2.88);
+
+  const g = c.createRadialGradient(W / 2, H / 2 - 20, 30, W / 2, H / 2 - 20, 640);
+  g.addColorStop(0, `rgba(16, 185, 129, ${(0.18 * alpha).toFixed(3)})`);
+  g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+
+  drawContain(c, IMGS.logo_latverians, W / 2, H / 2 - 36, 1180, 520, sc, alpha, 'lighten');
+
+  c.save();
+  c.globalAlpha = alpha;
+  c.textAlign = 'center';
+  c.font = `700 42px ${SANS}`;
+  c.fillStyle = '#E5E7EB';
+  c.fillText('Made by Latverians', W / 2, 780);
+  // Keep small legal line subtly visible on final frame too
+  c.font = `400 17px ${SANS}`;
+  c.fillStyle = 'rgba(156, 163, 175, 0.72)';
+  c.fillText('Mod no oficial para Minecraft. Demo con el simulador de la HackaIOL. No es asesoramiento financiero.', W / 2, 1044);
+  c.restore();
+}
+
+// =========================================================================
+// SUBTITLES OVERLAY (for watching without sound)
+// =========================================================================
+function drawSubtitles(c, t) {
+  const sub = SUBTITLES.find(s => t >= s.start && t <= s.end);
+  if (!sub) return;
+  const fadeIn = clamp((t - sub.start) / 0.16);
+  const fadeOut = clamp((sub.end - t) / 0.16);
+  const alpha = Math.min(fadeIn, fadeOut);
+
+  // Move slightly higher on Scene 11 final logo frame so it never touches the legal line at y=1044
+  const subY = (t >= 53.65 && t < 55.0) ? 968 : 990;
+
+  c.save();
+  c.globalAlpha = alpha;
+  c.font = `700 32px ${SANS}`;
+  const tw = c.measureText(sub.text).width;
+  const bw = tw + 52, bh = 58;
+  c.fillStyle = sub.light ? 'rgba(17, 24, 39, 0.88)' : 'rgba(0, 0, 0, 0.82)';
+  rr(c, W / 2 - bw / 2, subY - bh / 2, bw, bh, 14); c.fill();
+  c.strokeStyle = 'rgba(255, 255, 255, 0.18)'; c.lineWidth = 2;
+  rr(c, W / 2 - bw / 2, subY - bh / 2, bw, bh, 14); c.stroke();
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillStyle = '#FFFFFF';
+  c.fillText(sub.text, W / 2, subY + 1);
+  c.restore();
+}
+
+// =========================================================================
+// MAIN FRAME ROUTER (deterministic for any timestamp t in 0..58.0s)
+// =========================================================================
+window.renderFrame = function renderFrame(t) {
+  ctx.clearRect(0, 0, W, H);
+  if (t < 6.0) drawPromoDashboard(ctx, t);
+  else if (t < 9.0) drawSceneSurprise(ctx, t);
+  else if (t < 12.0) drawSceneLogos(ctx, t);
+  else if (t < 19.0) drawSceneBuilding(ctx, t);
+  else if (t < 22.0) drawSceneEmeralds(ctx, t);
+  else if (t < 28.0) drawSceneTerminal(ctx, t);
+  else if (t < 38.0) drawSceneVillagers(ctx, t);
+  else if (t < 42.0) drawSceneClericNitwit(ctx, t);
+  else if (t < 46.0) drawSceneVault(ctx, t);
+  else if (t < 51.0) drawSceneSplitScreen(ctx, t);
+  else if (t < 55.0) drawSceneClosing(ctx, t);
+  else drawSceneSignature(ctx, t);
+
+  drawSubtitles(ctx, t);
+};
+</script>
+</body>
+</html>

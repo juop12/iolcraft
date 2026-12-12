@@ -4,7 +4,17 @@
 
 Hackathon project for **HackaIOL 2026** (ITBA × IOL Inversiones) by team **Latverians**.
 
-🎬 **Trailer (58 s):** [`docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4`](docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4)
+## 🎬 Trailer
+
+<p align="center">
+  <a href="docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4">
+    <img src="docs/trailer/poster.jpg" width="720" alt="IOL Craft trailer: click to watch">
+  </a>
+  <br>
+  <b><a href="docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4">▶ Watch the trailer (58 s)</a></b>
+</p>
+
+Trailer source (scenes, voice-over, music synthesized in code): [`trailer/`](trailer/).
 
 Every village has an **Edificio IOL**. At its **Terminal** you buy and sell at market price; its
 **villagers are AI agents** that publish limit-order offers on signs over their heads. Everything goes
