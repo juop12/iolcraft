@@ -1,5 +1,7 @@
 # IOL Craft: invest with IOL from Minecraft
 
+<p align="center"><img src="docs/img/iolcraft-logo.jpg" width="360" alt="IOL Craft logo"></p>
+
 Hackathon project for **HackaIOL 2026** (ITBA × IOL Inversiones) by team **Latverians**.
 
 Every village has an **Edificio IOL**. At its **Terminal** you buy and sell at market price; its
@@ -127,7 +129,10 @@ per day, orders mode, price source (IOL or mock), Gemini model and budget.
 | `backend/` | Python backend: IOL MCP client, market/orders, villager agents |
 | `docs/` | Spec and the hackathon opening slides |
 
-## Team: Latverians
+## Team
+
+<p align="center"><img src="docs/img/latverians-logo.jpg" width="480" alt="Latverians"></p>
+: Latverians
 - Julian Stiefkens ([@juop12](https://github.com/juop12))
 - [@fransetti](https://github.com/fransetti)
 - [@Fjmoya-uba](https://github.com/Fjmoya-uba)
