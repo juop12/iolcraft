@@ -1,4 +1,5 @@
 """Thin async client for the IOL MCP server (streamable HTTP + OAuth bearer token)."""
+import asyncio
 import base64
 import json
 import logging
@@ -34,6 +35,8 @@ def _env(name: str) -> str:
 _tokens: dict[str, str] = {}
 _lock = threading.Lock()
 _last_refresh = 0.0
+_refresh_blocked_until = 0.0  # after a failed refresh (e.g. 429), wait instead of hammering /token
+_sem = None  # limits concurrent IOL sessions
 _boot_loaded = False
 RENDER_API = "https://api.render.com/v1"
 
@@ -88,8 +91,10 @@ def token(name: str) -> str:
 
 def refresh_access_token() -> bool:
     """Use the refresh token to get a new access token; returns True on success. Thread-safe."""
-    global _last_refresh
+    global _last_refresh, _refresh_blocked_until
     with _lock:
+        if time.time() < _refresh_blocked_until:
+            return False  # cooling down after a failed refresh
         _load_from_render()
         if time.time() - _last_refresh < 10:  # another request just refreshed: use its tokens
             return True
@@ -100,7 +105,13 @@ def refresh_access_token() -> bool:
         r = httpx2.post(f"{MCP_URL}/token", headers={"User-Agent": UA, "Accept": "application/json"}, data={
             "grant_type": "refresh_token", "refresh_token": refresh, "client_id": client_id, "resource": MCP_URL})
         if r.status_code != 200:
-            log.warning("IOL token refresh failed (HTTP %s)", r.status_code)
+            try:
+                wait = float(r.headers.get("Retry-After") or 0)
+            except ValueError:
+                wait = 0
+            wait = max(wait, 90 if r.status_code == 429 else 30)
+            _refresh_blocked_until = time.time() + wait
+            log.warning("IOL token refresh failed (HTTP %s); next try in %.0f s", r.status_code, wait)
             return False
         tok = r.json()
         new = {"IOL_MCP_ACCESS_TOKEN": tok["access_token"],
@@ -134,6 +145,18 @@ async def session():
         tok = token("IOL_MCP_ACCESS_TOKEN")
     if not tok:
         raise RuntimeError("No IOL token: run `.venv/bin/python iol_login.py` first.")
+    if _expires_at(tok) <= time.time():
+        raise RuntimeError("IOL token expired and refresh is cooling down")  # don't hit IOL with a dead token
+    global _sem
+    if _sem is None:
+        _sem = asyncio.Semaphore(2)
+    async with _sem:
+        async with _open(tok) as s:
+            yield s
+
+
+@asynccontextmanager
+async def _open(tok: str):
     client = httpx2.AsyncClient(headers={"Authorization": f"Bearer {tok}", "User-Agent": UA},
                                 timeout=httpx2.Timeout(60, read=120))
     async with client, streamable_http_client(MCP_URL, http_client=client) as streams:
