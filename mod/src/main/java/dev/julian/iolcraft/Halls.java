@@ -95,7 +95,11 @@ public final class Halls {
 			spawnHallFor = server;
 			spawnHallDone = false;
 		}
-		if (spawnHallDone || level.players().isEmpty()) {
+		if (level.players().isEmpty()) {
+			return;
+		}
+		repairSpawnTerminal(level);
+		if (spawnHallDone) {
 			return;
 		}
 		Path marker = server.getWorldPath(LevelResource.ROOT).resolve(SPAWN_MARKER);
@@ -125,6 +129,42 @@ public final class Halls {
 		IolCraft.LOGGER.info("[iolcraft] built spawn IOL hall at {}", origin);
 		for (ServerPlayer p : level.players()) {
 			p.sendSystemMessage(Component.literal("Abrió el Edificio IOL cerca del spawn: caminá hacia el sur.").withStyle(ChatFormatting.GREEN));
+		}
+	}
+
+	/**
+	 * Keep the spawn hall's Terminal usable: in creative a left click breaks the lodestone instantly, and the demo
+	 * depends on it. If it is gone, put the platform and the lodestone back (only on air/slab, never over other blocks).
+	 */
+	private static void repairSpawnTerminal(ServerLevel level) {
+		BlockPos spawn = level.getRespawnData().pos();
+		BlockPos origin = null;
+		for (BlockPos h : HALLS) {
+			if (h.getX() == spawn.getX() && h.getZ() == spawn.getZ() + SPAWN_DISTANCE) {
+				origin = h;
+				break;
+			}
+		}
+		if (origin == null || !level.hasChunkAt(origin.south(7))) {
+			return;
+		}
+		BlockPos terminal = origin.south(7); // spawn hall faces north, so its back is south
+		if (level.getBlockState(terminal).getBlock() == Blocks.LODESTONE) {
+			return;
+		}
+		BlockState slab = Blocks.STONE_BRICK_SLAB.defaultBlockState();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				BlockPos pos = terminal.offset(dx, 0, dz);
+				if (level.getBlockState(pos).isAir()) {
+					level.setBlock(pos, slab, 3);
+				}
+			}
+		}
+		BlockState here = level.getBlockState(terminal);
+		if (here.isAir() || here.getBlock() == Blocks.STONE_BRICK_SLAB) {
+			level.setBlock(terminal, Blocks.LODESTONE.defaultBlockState(), 3);
+			IolCraft.LOGGER.info("[iolcraft] restored the spawn hall Terminal at {}", terminal);
 		}
 	}
 

@@ -3,6 +3,10 @@ package dev.julian.iolcraft;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -16,6 +20,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.npc.villager.Villager;
+import net.minecraft.world.level.storage.LevelResource;
 
 import static dev.julian.iolcraft.Certificates.integer;
 import static dev.julian.iolcraft.Certificates.str;
@@ -34,6 +39,53 @@ public final class Orders {
 	private static final Map<String, List<JsonObject>> BY_PLAYER = new ConcurrentHashMap<>();
 	private static final Set<String> IN_FLIGHT = ConcurrentHashMap.newKeySet();
 	private static final Set<String> POLLING = ConcurrentHashMap.newKeySet();
+
+	/**
+	 * Orders placed from THIS world ("id|villager"), persisted in the world folder. Orders are looked up by player
+	 * name, so another client using the same name (another machine, another world) would otherwise get its
+	 * certificates delivered here without having paid: only orders this world placed are shown and settled.
+	 */
+	private static final Set<String> MINE = ConcurrentHashMap.newKeySet();
+	private static Path mineFile;
+
+	private static synchronized void loadMine(MinecraftServer server) {
+		Path f = server.getWorldPath(LevelResource.ROOT).resolve("iolcraft_my_orders.txt");
+		if (f.equals(mineFile)) {
+			return;
+		}
+		mineFile = f;
+		MINE.clear();
+		try {
+			if (Files.exists(f)) {
+				for (String line : Files.readAllLines(f)) {
+					if (!line.isBlank()) {
+						MINE.add(line.strip());
+					}
+				}
+			}
+		} catch (IOException e) {
+			IolCraft.LOGGER.warn("[iolcraft] could not read {}", f, e);
+		}
+	}
+
+	public static synchronized void markMine(MinecraftServer server, String orderId, String villagerId) {
+		if (orderId == null || orderId.isBlank()) {
+			return;
+		}
+		loadMine(server);
+		String key = orderId + "|" + villagerId;
+		if (MINE.add(key)) {
+			try {
+				Files.writeString(mineFile, key + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+			} catch (IOException e) {
+				IolCraft.LOGGER.warn("[iolcraft] could not record order {}", key, e);
+			}
+		}
+	}
+
+	private static boolean isMine(JsonObject order) {
+		return MINE.contains(str(order, "id", "") + "|" + str(order, "villager_id", ""));
+	}
 
 	private Orders() {}
 
@@ -58,9 +110,10 @@ public final class Orders {
 			if (error != null || result == null || !result.has("orders") || !result.get("orders").isJsonArray()) {
 				return;
 			}
+			loadMine(server);
 			List<JsonObject> orders = new ArrayList<>();
 			for (JsonElement e : result.getAsJsonArray("orders")) {
-				if (e.isJsonObject()) {
+				if (e.isJsonObject() && isMine(e.getAsJsonObject())) {
 					orders.add(e.getAsJsonObject());
 				}
 			}

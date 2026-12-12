@@ -269,7 +269,14 @@ public final class Offers {
 			body.addProperty("expected_side", str(current.offer(), "side", ""));
 			body.addProperty("expected_quantity", integer(current.offer(), "quantity", 0));
 		}
-		return BackendClient.post("/offer/accept", body);
+		net.minecraft.server.MinecraftServer server = player.level().getServer();
+		String villagerId = villager.getUUID().toString();
+		return BackendClient.post("/offer/accept", body).thenApply(result -> {
+			if (result != null && result.has("ok") && result.get("ok").getAsBoolean()) {
+				Orders.markMine(server, str(result, "order_id", ""), villagerId); // only this world settles it
+			}
+			return result;
+		});
 	}
 
 	/**
