@@ -237,7 +237,9 @@ async def _place_inner(player, symbol, side, lots, order_type, price, total, q, 
     args = {"asset": symbol, "market": q["market"], "side": side, "type": order_type, "settlement_term": "t1",
             "rationale": rationale[:200] or "unspecified"}
     if order_type == "market" and side == "buy":
-        args["amount"] = round(total, 2)          # IOL: market buys go by amount (pesos)
+        # IOL: market buys go by amount (pesos). Add headroom so a small tick up between quote and order
+        # still buys every unit, but always less than one extra unit so it never buys more than asked.
+        args["amount"] = round(min(total * 1.01, total + price * 0.5), 2)
     else:
         args["quantity"] = lots * q["units_per_lot"]
     if order_type == "limit":
@@ -261,6 +263,10 @@ async def _place_inner(player, symbol, side, lots, order_type, price, total, q, 
             return {"ok": False, "reply": f"IOL rechazó la orden: {str(placed)[:160]}", "emeralds_delta": 0,
                     "certificate": None}
         pr = placed.get("result", placed) if isinstance(placed.get("result"), dict) else placed
+        log.info("place_order response: %s", str(pr)[:400])
+        why = _rejection(pr)
+        if why is not None:  # never charge emeralds or mint a certificate for an order IOL refused
+            return {"ok": False, "reply": f"IOL rechazó la orden: {why}", "emeralds_delta": 0, "certificate": None}
         number = str(pr.get("order_id") or pr.get("order_number") or pr.get("transaction_id") or pr.get("id") or "?")
         status = str(pr.get("status") or "enviada")
         out = _result(player, symbol, side, lots, order_type, price, total, q, number, status)
@@ -270,6 +276,22 @@ async def _place_inner(player, symbol, side, lots, order_type, price, total, q, 
     out = _result(player, symbol, side, lots, order_type, price, total, q, number, status)
     out["_expires_at"] = _expiry_from(v)
     return out
+
+
+_REJECTED = ("rejected", "rechazada", "rechazado", "error", "cancelled", "cancelada", "canceled", "failed")
+
+
+def _rejection(pr: dict) -> str | None:
+    """IOL accepted the call but refused the order (e.g. market closed): return its reason, else None."""
+    st = str(pr.get("status") or pr.get("estado") or "").lower()
+    if not any(w in st for w in _REJECTED):
+        return None
+    msgs = pr.get("messages") or pr.get("errors")
+    if isinstance(msgs, list):
+        txt = "; ".join(str(x.get("message", x) if isinstance(x, dict) else x) for x in msgs)
+    else:
+        txt = str(pr.get("message") or pr.get("reason") or pr.get("detail") or "")
+    return txt[:160] or st
 
 
 async def _subscribe_fci(player, symbol, lots, price, total, q, rationale) -> dict:
@@ -294,6 +316,10 @@ async def _subscribe_fci(player, symbol, lots, price, total, q, rationale) -> di
             return {"ok": False, "reply": f"IOL rechazó la suscripción: {str(placed)[:160]}", "emeralds_delta": 0,
                     "certificate": None}
         pr = placed.get("result", placed) if isinstance(placed.get("result"), dict) else placed
+        log.info("subscribe_fci response: %s", str(pr)[:400])
+        why = _rejection(pr)
+        if why is not None:
+            return {"ok": False, "reply": f"IOL rechazó la suscripción: {why}", "emeralds_delta": 0, "certificate": None}
         number = str(pr.get("order_id") or pr.get("transaction_id") or pr.get("id") or "?")
         status = str(pr.get("status") or "suscripta")
     return _result(player, symbol, "buy", lots, "subscription", price, total, q, number, status)

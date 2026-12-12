@@ -260,6 +260,15 @@ public final class Certificates {
 	public static void backendError(ServerPlayer player, Throwable error) {
 		Throwable cause = error.getCause() != null ? error.getCause() : error;
 		IolCraft.LOGGER.warn("[iolcraft] backend call failed: {}", cause.toString());
+		String msg = String.valueOf(cause.getMessage());
+		if (msg.startsWith("HTTP 429")) {
+			player.sendSystemMessage(Component.literal("IOL está muy ocupado: esperá unos segundos y probá de nuevo.").withStyle(ChatFormatting.GOLD));
+			return;
+		}
+		if (msg.startsWith("HTTP 401")) {
+			player.sendSystemMessage(Component.literal("El backend rechazó la clave de acceso: revisá access_key en config/iolcraft.properties.").withStyle(ChatFormatting.RED));
+			return;
+		}
 		player.sendSystemMessage(Component.literal("No pude conectar con el backend de IOL Craft en " + IolConfig.backendUrl()
 				+ " (" + cause.getClass().getSimpleName() + "). ¿Está corriendo? Revisá config/iolcraft.properties.")
 				.withStyle(ChatFormatting.RED));

@@ -25,7 +25,7 @@ app = FastAPI(title="IOL Craft backend", docs_url=None, redoc_url=None, openapi_
 #    It MUST be set before deploying publicly; the key is given to judges privately.
 # 2) Rate limits per IP and per player, plus a global daily cap (protects the Gemini quota
 #    and the IOL account from bots).
-PER_IP_PER_MIN = 20
+PER_IP_PER_MIN = int(os.environ.get("PER_IP_PER_MIN") or 120)  # offer signs alone poll ~12/min per village
 PER_PLAYER_PER_MIN = 8
 _hits: dict[str, deque] = defaultdict(deque)
 _day = {"date": "", "count": 0}
