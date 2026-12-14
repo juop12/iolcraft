@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import puppeteer from 'puppeteer-core';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = '/Users/juop12/iolcraft-trailer';
+const ROOT = path.dirname(fileURLToPath(import.meta.url)); // this trailer/ folder
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const MODE = process.argv[2] || 'preview'; // 'preview' or 'full'
 const FPS = 60;

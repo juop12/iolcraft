@@ -29,4 +29,4 @@ python3 -m venv .venv && .venv/bin/pip install edge-tts numpy scipy
 node render.mjs                    # video
 ```
 
-The scripts contain absolute paths from the original machine (`/Users/juop12/iolcraft-trailer/...`). Edit them to point at this folder before running.
+The scripts find their files relative to this `trailer/` folder, so they run from wherever the repo is cloned.

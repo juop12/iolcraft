@@ -1,8 +1,8 @@
 """Generate original royalty-free 2-part trailer soundtrack, cinematic SFX, and mix with Rioplatense VO.
 
 Outputs:
-  /Users/juop12/iolcraft-trailer/audio/master_mix.wav  (48 kHz stereo, 58.0 s)
-  /Users/juop12/iolcraft-trailer/audio/timeline.json   (exact VO & scene timings for video renderer)
+  audio/master_mix.wav  (48 kHz stereo, 58.0 s)
+  audio/timeline.json   (exact VO & scene timings for video renderer)
 """
 import json
 import math
@@ -14,7 +14,7 @@ from scipy.io import wavfile
 SR = 48000
 TOTAL_S = 58.0
 N = int(TOTAL_S * SR)
-AUDIO_DIR = Path("/Users/juop12/iolcraft-trailer/audio")
+AUDIO_DIR = Path(__file__).resolve().parent / "audio"
 
 
 def midi_to_hz(m: float) -> float:
@@ -333,7 +333,7 @@ def main():
 
     for key, start_s in placements:
         info = vo_meta[key]
-        sr_in, data = wavfile.read(info["wav"])
+        sr_in, data = wavfile.read(AUDIO_DIR / Path(info["wav"]).name)
         assert sr_in == SR
         arr = data.astype(np.float64) / 32768.0
         if arr.ndim == 1:

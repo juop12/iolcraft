@@ -1,6 +1,6 @@
 # Guion Final y Notas de Producción — Trailer IOL Craft (HackaIOL 2026)
 
-- **Archivo de video:** `/Users/juop12/iolcraft-trailer/out/IOL_Craft_Trailer_HackaIOL_2026.mp4`
+- **Archivo de video:** `docs/trailer/IOL_Craft_Trailer_HackaIOL_2026.mp4` (en este repo; `render.mjs` lo genera en `trailer/out/`)
 - **Especificaciones:** 1920×1080 (16:9), 60 fps, H.264 (`yuv420p`, `+faststart`), audio estéreo 48 kHz AAC 192 kbps.
 - **Duración exacta:** `58.0 s` (dentro del rango solicitado de 45–60 s).
 - **Idioma:** Español rioplatense (`es-AR-TomasNeural`) con subtítulos sincronizados integrados en pantalla para verse sin sonido.
@@ -37,4 +37,4 @@ Como la producción se realizó desde entorno CLI sin acceso interactivo al clie
 3. **Captura en vivo de una orden venciendo por tiempo real:** al ser sábado (mercado cerrado), el flujo completo de orden límite muestra la oferta, el aviso de vencimiento (*"Si vence, tus esmeraldas vuelven."*), la cuenta regresiva y la ejecución con llegada automática del Certificado.
 4. **Capturas de pantalla del portal web del simulador HackaIOL:** para la promo inicial (`0:00–0:06`) y la tarjeta de la pantalla dividida (`0:46–0:51`) se construyeron vistas propias fieles al simulador HackaIOL y a las tools reales del MCP (`get_asset_quote`, `validate_order`, `place_order`) sin exponer credenciales, `access_key` ni datos de cuentas reales.
 
-> **Tip:** si después graban clips crudos reales de Minecraft (`.mov`/`.mp4`) en `~/iolcraft-trailer/assets/`, el pipeline en `trailer.html` + `render.mjs` puede intercambiar las imágenes de fondo por `<video>` reales en minutos.
+> **Tip:** si después graban clips crudos reales de Minecraft (`.mov`/`.mp4`) en `trailer/assets/`, el pipeline en `trailer.html` + `render.mjs` puede intercambiar las imágenes de fondo por `<video>` reales en minutos.

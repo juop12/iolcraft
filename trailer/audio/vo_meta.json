@@ -2,36 +2,36 @@
   "vo_01_promo": {
     "text": "Acciones, cedears, bonos, fondos. Invertir con IOL es simple.",
     "duration": 5.763,
-    "wav": "/Users/juop12/iolcraft-trailer/audio/vo_01_promo.wav"
+    "wav": "vo_01_promo.wav"
   },
   "vo_02_twist": {
     "text": "¿Y si llevaras tus inversiones de IOL... a Minecraft?",
     "duration": 2.725,
-    "wav": "/Users/juop12/iolcraft-trailer/audio/vo_02_twist.wav"
+    "wav": "vo_02_twist.wav"
   },
   "vo_03_building": {
     "text": "Ahora, en cada aldea, hay un Edificio IOL.",
     "duration": 2.915,
-    "wav": "/Users/juop12/iolcraft-trailer/audio/vo_03_building.wav"
+    "wav": "vo_03_building.wav"
   },
   "vo_04_terminal": {
     "text": "Comprá en la Terminal, al precio de mercado.",
     "duration": 2.205,
-    "wav": "/Users/juop12/iolcraft-trailer/audio/vo_04_terminal.wav"
+    "wav": "vo_04_terminal.wav"
   },
   "vo_05_villagers": {
     "text": "O aprovechá las ofertas de los aldeanos: agentes de IA conectados al MCP de IOL.",
     "duration": 4.34,
-    "wav": "/Users/juop12/iolcraft-trailer/audio/vo_05_villagers.wav"
+    "wav": "vo_05_villagers.wav"
   },
   "vo_06_vault": {
     "text": "Armá tu cartera y subí de nivel.",
     "duration": 1.644,
-    "wav": "/Users/juop12/iolcraft-trailer/audio/vo_06_vault.wav"
+    "wav": "vo_06_vault.wav"
   },
   "vo_07_closing": {
     "text": "IOL Craft. Tus inversiones, en tu mundo.",
     "duration": 3.577,
-    "wav": "/Users/juop12/iolcraft-trailer/audio/vo_07_closing.wav"
+    "wav": "vo_07_closing.wav"
   }
 }

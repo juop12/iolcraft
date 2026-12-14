@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 import edge_tts
 
-OUT_DIR = Path("/Users/juop12/iolcraft-trailer/audio")
+OUT_DIR = Path(__file__).resolve().parent / "audio"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Rioplatense Argentine Spanish voice (TomasNeural)
@@ -45,7 +45,7 @@ async def main():
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         dur = get_duration(wav)
-        meta[name] = {"text": text, "duration": round(dur, 3), "wav": str(wav)}
+        meta[name] = {"text": text, "duration": round(dur, 3), "wav": wav.name}  # relative to audio/
         print(f"{name}: {dur:.2f}s  | {text}")
     (OUT_DIR / "vo_meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False))
 
